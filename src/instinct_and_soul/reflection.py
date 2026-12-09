@@ -283,6 +283,15 @@ class VersionStore:
             f.write(payload)
         return path
 
+    def append_stat(self, ts, payload, v=None):
+        """The experimenter's record (STAT: lines): measured the same way in
+        every condition and version, saved beside the journal and never
+        shown to the soul."""
+        path = os.path.join(self.base, "stats.jsonl")
+        with open(path, "a") as f:
+            f.write(json.dumps({"ts": ts, "v": v, "stat": payload}) + "\n")
+        return path
+
     def save_operator_command(self, text):
         path = os.path.join(self.base, "operator.log")
         with open(path, "a") as f:
@@ -460,6 +469,10 @@ class ReflectionLoop:
         # A crash belongs in the stream too, so it has a POSITION relative to
         # the lines around it — <crashed> alone says it happened, not when.
         self._record(error_msg, self.instinct_version)
+
+    def add_stat(self, payload: str) -> None:
+        """A STAT: line — into the record, NOT into the soul's journal."""
+        self.store.append_stat(self._now(), payload, self.instinct_version)
 
     def add_memory_snapshot(self, payload: str) -> None:
         self.store.save_memory(self.store.next_version("memory"), payload)

@@ -1,0 +1,4 @@
+device = "sticks3"
+# the spine summons the soul once at the end of every episode; the
+# instinct's own reflect() is journalled but does not summon
+reflect = "per_episode"

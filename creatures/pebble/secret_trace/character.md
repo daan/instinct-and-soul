@@ -1,0 +1,1 @@
+../secret/character.md

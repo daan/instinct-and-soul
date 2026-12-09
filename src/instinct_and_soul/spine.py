@@ -12,6 +12,7 @@ Usage:
 import argparse
 import asyncio
 import os
+import re
 import time
 
 import websockets
@@ -24,6 +25,12 @@ from .reflection import REFLECT_PREFIX, Creature, ReflectionLoop
 PORT = 8765
 HEARTBEAT_TIMEOUT = 12   # default; a BOOT announcing keepalive=N stretches it
 
+
+EPISODE_END = re.compile(r"EPISODE: #(\d+) ends")
+# a bump (a handling too short to be an episode) summons too: being put down
+# at once is feedback, and a run of bumps would otherwise never be thought about
+EPISODE_BUMP = re.compile(r"EPISODE: a bump\b")
+EPISODE_GRACE_S = 2.0
 
 def fmt_tokens(n):
     if n >= 1000:
@@ -103,6 +110,13 @@ class SpineApp(App):
         # same-numbered instinct from a previous session (v1 is the seed in
         # every session), and the seed on disk may have changed since.
         self.deployed_this_session = False
+        # Reflection policy, declared by the creature (creature.toml):
+        #   reflect = "per_episode"  the spine summons the soul once at the
+        #       end of every episode (the body's "EPISODE: #n ends" line);
+        #       the instinct's own reflect() requests are journalled but do
+        #       not summon. For series that need one version per episode.
+        #   (absent)  the creature decides: reflect() is the only summons.
+        self.per_episode = creature.config.get("reflect") == "per_episode"
 
         self.loop = ReflectionLoop(
             creature, llm,
@@ -399,14 +413,11 @@ class SpineApp(App):
                         self.log_msg("{} {}".format(stamp, text), style="bold red")
                         self.loop.add_crash(text)
                     else:
-                        self.log_msg("{} {}".format(stamp, text), style="dim")
-                        self.loop.add_message(text)
                         # A replayed request registers the trigger but does
                         # NOT schedule here: the batch handshake is driven by
                         # FLUSH-END, which reflects once and then NAPs.
-                        if text.startswith(REFLECT_PREFIX):
-                            self.loop.add_reflect_request(
-                                text[len(REFLECT_PREFIX):].strip())
+                        self._journal_line(text, stamp + " ",
+                                           schedule=not self.device_batch)
                 elif msg.startswith("CRASH:"):
                     self.log_msg(msg, style="bold red")
                     self.loop.add_crash(msg)
@@ -425,16 +436,7 @@ class SpineApp(App):
                     if "mode=" in msg:
                         await self._send_time(ws)
                 else:
-                    self.loop.add_message(msg)
-                    # THE trigger. Journal traffic alone no longer reflects —
-                    # the creature has to ask, and say why.
-                    if msg.startswith(REFLECT_PREFIX):
-                        reason = msg[len(REFLECT_PREFIX):].strip()
-                        self.log_msg(msg, style="bold yellow")
-                        self.loop.add_reflect_request(reason)
-                        self._schedule_reflect()
-                    else:
-                        self.log_msg(msg)
+                    self._journal_line(msg)
         except asyncio.CancelledError:
             pass
         except Exception:
@@ -452,6 +454,44 @@ class SpineApp(App):
                     self.log_msg("board disconnected", style="red")
             else:
                 self.log_msg("stale connection closed (board reconnected)", style="dim")
+
+    def _journal_line(self, text, stamp="", schedule=True):
+        """One body line: the record (STAT:), the journal, and the triggers.
+        Journal traffic alone never reflects — the creature asks with
+        reflect(), or, per_episode, the end of an episode summons."""
+        if text.startswith("STAT:"):
+            self.loop.add_stat(text[5:].strip())
+            self.log_msg("{}{}".format(stamp, text), style="dim")
+            return
+        self.loop.add_message(text)
+        if self.per_episode:
+            m = EPISODE_END.match(text)
+            if m or EPISODE_BUMP.match(text):
+                self.log_msg("{}{}".format(stamp, text), style="bold yellow")
+                if schedule:
+                    self.run_worker(self._episode_reflect(
+                        "episode #{} ended".format(m.group(1)) if m
+                        else "a bump: picked up and put down at once"),
+                        exclusive=False)
+                return
+            if text.startswith(REFLECT_PREFIX):
+                self.log_msg("{}{}  (journalled — this creature reflects "
+                             "per episode)".format(stamp, text), style="yellow")
+                return
+        elif text.startswith(REFLECT_PREFIX):
+            self.log_msg("{}{}".format(stamp, text), style="bold yellow")
+            self.loop.add_reflect_request(text[len(REFLECT_PREFIX):].strip())
+            if schedule:
+                self._schedule_reflect()
+            return
+        self.log_msg("{}{}".format(stamp, text), style="dim" if stamp else "")
+
+    async def _episode_reflect(self, reason):
+        # a short grace: the instinct's own roll-up of the episode usually
+        # lands a moment after the body's line, and belongs in this window
+        await asyncio.sleep(EPISODE_GRACE_S)
+        self.loop.add_reflect_request(reason)
+        self._schedule_reflect()
 
     async def _flush_ack(self, ws):
         """The batch handshake: journal synced -> reflect if warranted ->

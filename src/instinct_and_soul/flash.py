@@ -106,7 +106,15 @@ def _fail(msg, result):
 
 def _probe_micropython(port):
     """Fail fast and friendly unless the board answers as MicroPython."""
-    result = _mpremote(port, "exec", "import sys; print(sys.implementation.name)")
+    # A running creature may have armed a hardware watchdog that keeps
+    # ticking at the REPL (pebble: 15 s). It cannot be stopped, only
+    # stretched — do that first, or the board resets in the middle of a copy.
+    # The reset that ends every flash clears it.
+    result = _mpremote(port, "exec",
+                       "import sys, machine\n"
+                       "try:\n machine.WDT(timeout=600000)\n"
+                       "except Exception:\n pass\n"
+                       "print(sys.implementation.name)")
     if result.returncode != 0:
         _fail("probing the board", result)
     name = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else "?"

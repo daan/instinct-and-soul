@@ -42,19 +42,21 @@ spine creatures/cores3 --llm openrouter
 
 Start with the [installation guide](docs/INSTALL.md) for detailed instructions.
 
-Each runnable thing is a **creature**: a folder under `creatures/` that bundles a body (MicroPython runtime + hardware description) with a character (desire + initial personality + initial instinct code). Two creatures are included:
+Each runnable thing is a **creature**: a folder under `creatures/` that bundles a body (MicroPython runtime + hardware description) with a character (desire + initial personality + initial instinct code). On this branch (see [docs/PAPER2.md](docs/PAPER2.md)):
 
-- `creatures/touchy-pebble/` — Xiao ESP32-C3 + IMU + two vibration motors, "you like being touched"
-- `creatures/sticks3/` — M5StickS3 with vibration hat, screen, and speaker, "you like being touched"
+- `creatures/pebble/` — M5StickS3 + Unit-Synth, "you crave being handled" + a temperament; one shared body, one condition per character
+- the wrist creature (StickS3 + haptic + Polar H10) — planned
+
+Earlier creatures (touchy-pebble, sticks3, tilt, kata_master, robots, the sim series) are under git tag `menagerie-2026-09`: `git checkout menagerie-2026-09 -- creatures/<name>`.
 
 To run one, point the spine at it:
 
 ```
-spine creatures/touchy-pebble
+spine creatures/pebble/gentle_grumpy
 
 ```
 
-To make a new variant — same body, different goal — copy the folder and edit `character.md` and `seed_experience.md`.
+To make a new variant — same body, different character — see [creatures/pebble/README.md](creatures/pebble/README.md).
 
 If a creature needs device-side Python libraries (e.g. a sensor driver like `vl53l0x.py`), drop them into `creatures/<name>/lib/`. `flash` copies everything under `lib/` to `/lib/` on the device, preserving subdirectories — MicroPython has `/lib` on `sys.path` by default, so `import vl53l0x` works from both `main.py` and `instinct.py`. Host-side files (`tune.py`, `test_*.py`, `recipes.py`) stay outside `lib/` and remain on the laptop.
 

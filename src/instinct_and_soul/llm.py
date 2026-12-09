@@ -108,8 +108,13 @@ class LLMClient(ABC):
 class AnthropicClient(LLMClient):
     api = "anthropic"
 
-    def __init__(self, model, api_key=None, thinking=None, max_output_tokens=None):
+    def __init__(self, model, api_key=None, thinking=None, max_output_tokens=None,
+                 effort=None):
         self.model = model
+        # effort ("low"|"medium"|"high"|"xhigh"|"max"): how hard the model
+        # thinks and how much it spends. The only depth control on Opus 5.5 and
+        # Fable (no thinking budget there). None = the model's own default.
+        self.effort = effort
         # Adaptive thinking (Opus 4.8/4.7): the model reasons before replying.
         # `thinking="adaptive"` → {"type": "adaptive"}; dict passed as-is; None =
         # off. Thinking tokens bill as OUTPUT and share the max_tokens budget, so
@@ -137,6 +142,8 @@ class AnthropicClient(LLMClient):
             "messages": [{"role": "user", "content": user_message}],
             "extra_headers": {"anthropic-beta": "extended-cache-ttl-2025-04-11"},
         }
+        if self.effort:
+            params["output_config"] = {"effort": self.effort}
         if self.thinking is not None:
             params["thinking"] = ({"type": self.thinking}
                                   if isinstance(self.thinking, str) else self.thinking)
@@ -321,7 +328,8 @@ def _client_from_dict(d):
     if api == "anthropic":
         return AnthropicClient(model=model, api_key=api_key,
                                thinking=d.get("thinking"),
-                               max_output_tokens=d.get("max_output_tokens"))
+                               max_output_tokens=d.get("max_output_tokens"),
+                               effort=d.get("effort"))
     if api == "openai":
         return OpenAIClient(model=model, api_key=api_key, base_url=base_url,
                             temperature=d.get("temperature"),

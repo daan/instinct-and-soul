@@ -44,3 +44,6 @@ data/mocap/renders/
 
 # Local MIDI soundfonts (.sf2) for bake-midi — large binaries, fetch your own.
 soundfonts/
+
+# Local archive of retired creatures + their logs (resurrect code via tag menagerie-2026-09).
+archive/
