@@ -24,12 +24,17 @@ them and short enough that a real departure still registers before the
 coffee is poured. ARRIVE_HOLD_S 5 — a passer-by is not an arrival.
 
 ## Activity — the surface as a drum
-ACT_MG 2.5 — GUESSED. I have no idea what typing does to this frame. The
-`activity` recipe prints the level with hands off, typing, mousing; the
-threshold should sit between "hands off" and "typing" with room on both
-sides. Note for later: my own travel vibrates the surface, and the seed
-records the peak activity during each move of mine so I can see how big
-that is.
+ACT_MG 5.0 — GUESSED, but from a bench: on a CoreS3 lying on a desk,
+typing showed as peaks of ~10 mg (high-passed, 0.3 s windows) over a
+quiet floor under 1 mg, mousing less. My sense is that peak, smoothed
+over ten seconds, so while someone types steadily it sits somewhere
+between the floor and the peaks — 5 splits that. What I do not know is
+what THIS desk, THIS keyboard, THIS person do: the `activity` recipe
+prints the smoothed level, the raw peak and the floor with hands off,
+typing, mousing; the threshold should sit between "hands off" and
+"typing" with room on both sides. Note for later: my own travel vibrates
+the surface, and the seed records the peak activity during each move of
+mine so I can see how big that is.
 
 ## Heights — what I will learn first
 STAND_ABOVE_MM 950 — the line between sitting and standing until I have

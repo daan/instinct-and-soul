@@ -5,12 +5,15 @@ Run:
     tune creatures/desk
 
 Senses:
-    scan                         who is on Grove Port A (the ultrasonic
-                                 unit answers at 0x57)
+    scan                         is the ultrasonic unit answering on
+                                 Port B — five seconds of raw readings
     range [present] [absent]     the beam, raw, with the seed's gate —
                                  sit, lean back, leave, come back
-    activity                     surface vibration in milli-g — hands
-                                 off, then type; sets ACT_MG
+    pir                          the PIR on Port A beside the beam — walk
+                                 past, sit still, leave: reach and hold
+    activity                     surface vibration in milli-g (the IMU's
+                                 FIFO, high-passed peaks) — hands off,
+                                 then type; sets ACT_MG
     touch                        every tap should land exactly once
 
 The desk:
@@ -22,10 +25,11 @@ The desk:
     hand <cm>                    the PRETEND paddle: moves the VIRTUAL
                                  desk as a hand would, without touching
                                  the running instinct (a DESK: message)
-    blescan [secs]               list BLE advertisers, to find DESK_MAC
+    blescan [secs]               list BLE advertisers (the desk is "Desk NNNN")
 
 Bring-up:
-    deploy baseline|<path>       run the seed live, no spine needed
+    deploy baseline|standing|logging|learning|<path>
+                                 run a seed live, no spine needed
     tone [vol] | imulog | off
 """
 
@@ -38,13 +42,16 @@ from recipes import RECIPES, INSTINCT_IDLE
 
 
 PLACEHOLDER = (
-    "scan | range [present] [absent] | activity | touch | desk | goto <cm> "
-    "| stop | hand <cm> | blescan [s] | deploy baseline|<path> | tone [vol] "
+    "scan | range [present] [absent] | pir | activity | touch | desk | goto <cm> "
+    "| stop | hand <cm> | blescan [s] | deploy baseline|standing|logging|learning|<path> | tone [vol] "
     "| imulog | off"
 )
 
 DEPLOY_SHORTCUTS = {
-    "baseline": "creatures/desk/seed_instinct.py",
+    "baseline": "creatures/desk/condition_1/seed_instinct.py",   # two heights, one move per absence
+    "standing": "creatures/desk/condition_2/seed_instinct.py",   # always standing when they are away
+    "logging": "creatures/desk/logging/seed_instinct.py",        # writes, never moves
+    "learning": "creatures/desk/seed_instinct.py",               # the learning desk
 }
 
 
@@ -93,12 +100,17 @@ class DeskTuner(TuneAppBase):
 
             if cmd == "scan":
                 code = format_recipe(RECIPES["scan"])
-                self.log_msg("scanning Port A, both pin orders", style="cyan")
+                self.log_msg("watching the range pump for five seconds", style="cyan")
 
             elif cmd == "range":
                 code = format_recipe(RECIPES["range"],
                                      present_mm=num(1, 850.0), absent_mm=num(2, 1100.0))
                 self.log_msg("the beam + the seed's gate — sit, lean, leave, return",
+                             style="cyan")
+
+            elif cmd == "pir":
+                code = format_recipe(RECIPES["pir"])
+                self.log_msg("the PIR beside the beam — walk past, sit, sit still, leave",
                              style="cyan")
 
             elif cmd == "activity":
@@ -134,7 +146,7 @@ class DeskTuner(TuneAppBase):
 
             elif cmd == "deploy":
                 if len(parts) < 2:
-                    self.log_msg("deploy what? baseline | <path to seed>", style="yellow")
+                    self.log_msg("deploy what? baseline | standing | logging | learning | <path to seed>", style="yellow")
                     return
                 path = DEPLOY_SHORTCUTS.get(parts[1], parts[1])
                 try:
@@ -155,7 +167,7 @@ class DeskTuner(TuneAppBase):
 
             elif cmd == "imulog":
                 code = format_recipe(RECIPES["imulog"])
-                self.log_msg("raw IMU stream", style="cyan")
+                self.log_msg("activity blocks as CSV, 20 per second", style="cyan")
 
             elif cmd == "off":
                 code = format_recipe(RECIPES["off"])

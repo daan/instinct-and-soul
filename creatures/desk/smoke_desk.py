@@ -51,7 +51,7 @@ class _time:
 class World:
     def __init__(self):
         self.range_mm = 2000.0
-        self.act_amp = 0.0003       # g of accel noise: idle surface
+        self.act_mg = 0.4           # Act.peak_mg() of an idle surface
         self.touch = 0
         # the desk
         self.h = 720.0
@@ -128,11 +128,25 @@ class _M5:
         pass
 
 
-class _Imu:
-    @staticmethod
-    def getAccel():
-        a = WORLD.act_amp
-        return (random.gauss(0, a), random.gauss(0, a), 1.0 + random.gauss(0, a))
+class _Act:
+    """The pump's face: a peak that jitters around the world's level."""
+    def peak_mg(self):
+        return max(0.0, random.gauss(WORLD.act_mg, WORLD.act_mg * 0.3))
+
+    def rms_mg(self):
+        return WORLD.act_mg / 4.0
+
+    def floor_mg(self):
+        return 0.3
+
+    def rate_hz(self):
+        return 400
+
+    def age_ms(self):
+        return 0
+
+    def ok(self):
+        return True
 
 
 class _Range:
@@ -202,8 +216,8 @@ class _Touch:
 
 # ── the day ───────────────────────────────────────────────────────────────
 M = 60.0
-def arrive(): WORLD.range_mm = 600.0; WORLD.act_amp = 0.006
-def leave(): WORLD.range_mm = 2000.0; WORLD.act_amp = 0.0003
+def arrive(): WORLD.range_mm = 600.0; WORLD.act_mg = 15.0     # typing
+def leave(): WORLD.range_mm = 2000.0; WORLD.act_mg = 0.4
 def hand(mm): return lambda: setattr(WORLD, "hand", float(mm))
 def tap(): WORLD.touch += 1
 def jump(hours): return lambda: setattr(CLK, "t", CLK.t + hours * 3600)
@@ -233,7 +247,7 @@ async def main():
     with open(os.path.join(HERE, "seed_instinct.py")) as f:
         code = f.read()
     env = {"send": send, "reflect": reflect, "asyncio": _asyncio, "time": _time,
-           "math": math, "struct": None, "M5": _M5, "Imu": _Imu,
+           "math": math, "struct": None, "M5": _M5, "Act": _Act(),
            "Speaker": None, "Widgets": None, "mem": {}, "IV": 1,
            "Range": _Range(), "Desk": _Desk(), "Touch": _Touch(),
            "Calc": type("Calc", (), {"OneEuro": Calc.OneEuro, "Running": Calc.Running,

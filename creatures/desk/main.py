@@ -5,17 +5,25 @@ The body sits ON the desk surface, always on USB, always connected — the
 live runtime (creatures/robot-rover/2_perception lineage: journal replay,
 IV/TIME handshake, mem), not the batch one. Three senses and one actuator:
 
-  Imu           the BMI270, read by the INSTINCT — surface vibration is what
-                typing and mousing look like from here (tilt condition_4's
-                pattern: the sense lives in the seed, retunable by a push)
-  Range         M5 Unit Ultrasonic I2C (RCWL-9620 @0x57) on Grove Port A,
-                pointed at where the person's body is — owned by the pump,
-                because it needs a 120 ms trigger→read wait nobody should
-                have to remember
+  Act           the BMI270, taken over from the M5 driver and drained
+                through its FIFO by a pump (lib/bmi270.py): surface
+                vibration is what typing and mousing look like from here.
+                The pump publishes per-block PEAK / RMS / quiet-floor in
+                milli-g; what counts as "busy" stays in the seed
+  Range         M5 Unit Ultrasonic IO (RCWL-9620, trigger/echo: TRIG G9,
+                ECHO G8) on Grove Port B, pointed at where the person's
+                body is — owned by the pump, because its echo rises a
+                fixed 41 ms after the trigger and has to be caught exactly
+                then (lib/ultrasonic.py says how and why)
+  Pir           an M5 PIR unit on Grove Port A (signal on G1, the yellow
+                wire), tilted 45 degrees in the Lego fixture: MOTION in
+                front of the desk, not presence — someone sitting still
+                goes quiet on it. Polled here and latched, so a short
+                pulse is not lost between two of the instinct's polls
   Touch         the screen, latched here as the one explicit channel (the
                 CoreS3 has no physical BtnA; its "buttons" are touch zones)
-  Desk          the Linak DPG over BLE (lib/idasen.py) — or a VIRTUAL desk
-                of the same shape until DESK_MAC is set below
+  Desk          the Linak DPG over BLE (lib/desk.py on lib/idasen.py) — or
+                a VIRTUAL desk of the same shape until DESK_KIND is "ble"
 
 THE ONE BODY RULE: MOVE_WHILE_PRESENT. A desk rising into a lap is the one
 thing this creature must never be able to do by accident, so move_to() is
@@ -31,7 +39,10 @@ paddle — the person speaking.
 Runtime provides to instinct code:
   send(msg)        write a journal line (costs nothing, does NOT summon)
   reflect(reason)  ask the soul to think, and say why (the only summons)
+  Act              .peak_mg() / .rms_mg() / .floor_mg() / .rate_hz()
+                   / .age_ms() / .ok()
   Range            .mm() / .age_ms() / .ok()
+  Pir              .high() / .seen() / .last_s() / .per_min() / .ok()
   Desk             .height_mm() / .speed_mms() / .moving() / .commanded()
                    / .target_mm() / .connected() / .kind() / .age_ms()
                    / .move_to(mm) / .stop() / .result()
@@ -39,12 +50,32 @@ Runtime provides to instinct code:
   mem              one dict that survives a rewrite and dies with the power
   IV               this instinct's version
   Calc             OneEuro / Running / Onset / Ring / Gate / Ema
-  asyncio, time, struct, math, M5, Imu, Speaker, Widgets
+  asyncio, time, struct, math, M5, Speaker
+
+  NOT Imu, and M5.update() is a no-op for instinct code: the runtime owns
+  the internal I2C bus (the BMI270 FIFO and the touch controller live on
+  it) and the M5 driver's update() would fight it for the bus — the
+  imu_viz bench found the two cannot share. Touch is latched here.
+
+  NOT the display either (no Widgets since 2026-09-30): the screen is the
+  runtime's — its rotation, its status panel, when it is lit. The
+  instinct's senses are the surface, the beam and the PIR; its voice is
+  the height of the desk.
+
+GROUND TRUTH ROWS. With TRUTH_ROWS on, the runtime also prints one raw
+row every TRUTH_EVERY_MS on USB serial, `GT,t_ms,mm,why,pir,height_mm,
+move,act_mg`, for the host's tools/ground_truth.py to stamp and lay beside
+a labelled webcam. That is a second, separate channel: the journal and
+every instinct update go over WiFi to the spine, so the USB line can stay
+with the ground-truth process all day and mpremote is never needed while
+the creature lives. The instinct neither sees nor causes these rows.
 
 Device-side libraries flashed to /lib (creatures/desk/lib/*.py):
   calc.py        -> Calc
-  ultrasonic.py  -> the RCWL-9620 driver (pump only)
-  idasen.py      -> BleDesk / VirtualDesk (runtime only)
+  bmi270.py      -> the IMU takeover + FIFO drain (pump only)
+  ultrasonic.py  -> the RCWL-9620 trigger/echo driver (pump only)
+  desk.py        -> BleDesk / VirtualDesk, one face (runtime only)
+  idasen.py      -> the Linak BLE protocol, verified on the desk (BleDesk only)
 """
 
 import M5
@@ -59,6 +90,30 @@ _rc = machine.reset_cause()
 print("reset cause:", _RESET_CAUSES.get(_rc, _rc))
 
 M5.begin()
+
+DISPLAY_ROTATION = 3    # the box hangs upside down in its Lego fixture
+                        # (2026-09-28): landscape, 180 degrees from the
+                        # CoreS3's own. Set before anything is drawn; the
+                        # runtime never reads touch coordinates, so only
+                        # the picture turns. tools/sense_viz.py matches.
+try:
+    M5.Display.setRotation(DISPLAY_ROTATION)
+except Exception as _e:
+    print("display: rotation failed ({})".format(_e))
+
+# The supply voltages, read ONCE, here, while the M5 driver still has the
+# internal I2C bus to itself. M5.Power talks to the PMIC over that bus, and
+# one call to it after the runtime has taken the bus over (further down)
+# leaves the runtime's own handle dead: every IMU and touch read then fails
+# with error 259, each one stalling the loop, and the range pump — which
+# must wake within milliseconds — misses every echo from a person. Found
+# 2026-09-30, the first day the runtime ran with a spine attached: the BOOT
+# line asked for the battery voltage on connect. A desk is on a cable; the
+# voltage at power-on is all the BOOT line needs.
+try:
+    _VBAT0, _VBUS0 = M5.Power.getBatteryVoltage(), M5.Power.getVBUSVoltage()
+except Exception:
+    _VBAT0, _VBUS0 = 0, 0
 
 # UIFlow firmware doesn't put /flash/lib on sys.path; our flashed libs land
 # there (see robot-rover/2_perception/main.py for the story).
@@ -88,16 +143,23 @@ from machine import Pin, I2C
 
 from calc import Calc
 import ultrasonic
-import idasen
+import bmi270
+import desk as desklib
 
 # ── Policy (edit HERE) ──────────────────────────────────────────────────────
 
-DESK_MAC = None         # "EE:4D:xx:xx:xx:xx" binds the real Linak desk over
-                        # BLE (find it with a BLE scanner app, or the tuner's
-                        # `blescan`). None = a VIRTUAL desk: same interface,
-                        # travels at 32 mm/s in software, so the seed and the
-                        # tuner run with no desk in the room.
+DESK_KIND = "ble"       # "ble": the real Linak desk over BLE. "virtual": a
+                        # desk of the same interface that travels at 40 mm/s
+                        # in software, so the seed and the tuner run with no
+                        # desk in the room.
+DESK_MAC = None         # None: the first advertiser named "Desk ..." (the
+                        # DPG advertises no service UUID). Or pin it to one:
+                        # "EF:30:xx:xx:xx:xx" from the tuner's `blescan`.
+DESK_ADDR_TYPE = 1      # with DESK_MAC only: Linak uses random addresses
 DESK_START_MM = 720     # where the virtual desk begins
+# The desk only talks to BONDED boards. The first time, hold the Bluetooth
+# button on its control box until the LED blinks; the bond is then kept in
+# /flash/ble_secrets.json and survives reflashing main.py.
 
 MOVE_WHILE_PRESENT = False   # THE BODY RULE. False: move_to() is refused
                              # while Range reads someone nearer than SAFE_MM,
@@ -114,6 +176,29 @@ DISPLAY_MODE = "debug"  # "debug": link / height / range / act on the panel,
 
 HEARTBEAT_INTERVAL = 5
 RANGE_EVERY_MS = 200    # one ping every 200 ms (5 Hz) — presence is patient
+
+PIR_PIN = 1             # Grove Port A, the yellow wire: the PIR unit's one
+                        # signal (G2, the white wire, stays flat — seen on
+                        # the bench 2026-09-28). None: no PIR on this body
+PIR_POLL_MS = 20        # the unit holds its output high for over a second,
+                        # so this cannot miss a pulse
+
+TRUTH_ROWS = True       # print one raw sensor row per TRUTH_EVERY_MS on USB
+                        # serial for the host's tools/ground_truth.py. Costs
+                        # one short print; nothing reads it if no host does
+TRUTH_EVERY_MS = 200
+
+ACT_ODR_HZ = 400        # the IMU's sample rate. imu_viz used 800; a key
+                        # tap is a few ms long, so 400 still sees it, at
+                        # half the bytes and half the Python per second
+ACT_BLOCK_MS = 50       # the pump drains the FIFO this often: one block
+ACT_HP_SHIFT = 7        # gravity tracker time constant, 2**7 samples ≈
+                        # 0.3 s at 400 Hz — what "vibration" is measured
+                        # against. Raise it with the rate.
+ACT_PEAK_BLOCKS = 6     # Act.peak_mg() is the largest block peak over
+                        # this many blocks (0.3 s): a tap is not missed
+                        # between two of the instinct's polls
+ACT_FLOOR_BLOCKS = 80   # Act.floor_mg(): the quietest block RMS in 4 s
 
 # ── mem: what an instinct carries across its own rewrites ───────────────────
 # ONE plain dict, module scope: it outlives every hot-swap and dies with the
@@ -135,36 +220,170 @@ def _announce_mem_shape():
     _mem_shape = keys
 
 
-# ── Grove Port A: find the ultrasonic unit ──────────────────────────────────
-# CoreS3 Port A is G1/G2. The docs disagree with each other about which is
-# SCL, and test/CORES3/API.md was written from a PWM motor that never cared —
-# so try both orders and keep the one where the sensor answers. The tuner's
-# `scan` recipe shows the same picture live.
+# ── Grove Port B: the ultrasonic unit ────────────────────────────────────────
+# The IO unit (trigger/echo), TRIG on G9, ECHO on G8 — established on the
+# board 2026-09-23 (on Port A then; moved to B on 2026-09-28 with the Lego
+# fixture, lib/ultrasonic.py has the pins). Its ECHO line idles driven
+# low, which is why the old I2C probe of its port "found 0x57" at every
+# address and read zeros for as long as it ran. One blocking ping at boot
+# says whether a unit is on the line at all; the tuner's `scan` recipe
+# shows the same, live.
 
-_RANGE_ADDR = ultrasonic.ADDR
-i2c_a = None
+_us = None
 _range_present = False
-for _scl, _sda in ((1, 2), (2, 1)):
-    try:
-        _bus = I2C(0, scl=Pin(_scl), sda=Pin(_sda), freq=100000)
-        _found = _bus.scan()
-        print("port a (scl={} sda={}): i2c scan: {}".format(
-            _scl, _sda, [hex(a) for a in _found]))
-        if i2c_a is None or _found:
-            i2c_a = _bus
-        if _RANGE_ADDR in _found:
-            _range_present = True
-            print("range: RCWL-9620 found at 0x57 (scl={} sda={})".format(_scl, _sda))
-            break
-    except Exception as _e:
-        print("port a (scl={} sda={}): {}".format(_scl, _sda, _e))
+try:
+    _us = ultrasonic.Unit()
+    _mm = _us.read_blocking()
+    _range_present = _us.why != "no pulse"
+    print("range: ultrasonic IO unit on Port B (trig=G{} echo=G{}): first ping {} ({})".format(
+        ultrasonic.TRIG, ultrasonic.ECHO,
+        "no pulse" if _mm is None else "{:.0f} mm".format(_mm), _us.why))
+except Exception as _e:
+    print("range: Port B setup failed ({})".format(_e))
 if not _range_present:
-    print("range: NO ultrasonic unit on Port A — Range.mm() will be None")
+    print("range: NO pulse on G{} — is the unit on Port B? Range.mm() will be None".format(
+        ultrasonic.ECHO))
+
+# ── Grove Port A: the PIR unit ───────────────────────────────────────────────
+# One digital line, high while the unit sees warm motion and for its own
+# hold time after (1.4 s and up on the bench). PULL_DOWN so an unplugged
+# port reads a steady 0 rather than floating — which also means a missing
+# unit cannot be told from a still room; ok() only says the pin is set up.
+
+_pir_pin = None
+if PIR_PIN is not None:
+    try:
+        _pir_pin = Pin(PIR_PIN, Pin.IN, Pin.PULL_DOWN)
+        print("pir: reading G{} on Port A, now {}".format(PIR_PIN, _pir_pin.value()))
+    except Exception as _e:
+        print("pir: Port A setup failed ({})".format(_e))
+_pir = {"ok": _pir_pin is not None, "high": False, "seen": False, "row": False,
+        "t_high": None, "rises": []}
+
+
+class _Pir:
+    """Motion in front of the desk. NOT presence: a person sitting still
+    reads low, and someone walking past reads high. The unit is tilted 45
+    degrees in its fixture, so what it reaches is this aim's, to be learned."""
+
+    def high(self):
+        """The line right now. None without the sensor."""
+        return _pir["high"] if _pir["ok"] else None
+
+    def seen(self):
+        """True if it was high at any moment since you last asked —
+        consumed on read, so a slow poll does not miss a short pulse."""
+        f = _pir["seen"]
+        _pir["seen"] = False
+        return f
+
+    def last_s(self):
+        """Seconds since it was last high, or None if never since power-on.
+        Not consumed."""
+        if _pir["t_high"] is None:
+            return None
+        return max(0.0, time.ticks_diff(time.ticks_ms(), _pir["t_high"]) / 1000.0)
+
+    def per_min(self):
+        """Rises in the last 60 s: how restless the space in front is."""
+        return len(_pir["rises"])
+
+    def ok(self):
+        return _pir["ok"]
+
+
+Pir = _Pir()
+
+# ── The internal bus: the BMI270 taken over, the touch controller read raw ──
+# scl=11 / sda=12 is the CoreS3's internal I2C: IMU at 0x69, the FT6336
+# touch controller at 0x38, the AXP2101 PMIC at 0x34. The M5 driver keeps
+# its own handle on the same wires; imu_viz ran beside it for an afternoon
+# with a few NACKs a minute, each one a skipped block. What does NOT
+# survive is M5.update() — so the runtime never calls it after this point
+# (the REPL bail-out above is before), and instinct code gets a no-op.
+# Nor does it survive M5.Power (the PMIC is on this bus): that is why the
+# supply voltages are read once at the top. Anything else of the M5
+# driver's that reaches this bus — display brightness on this board goes
+# through the PMIC too — has to be assumed to do the same.
+
+i2c_int = None
+_act = {"ok": False, "peak": 0.0, "rms": 0.0, "floor": None, "rate": 0,
+        "t_ms": 0, "errors": 0}
+try:
+    i2c_int = I2C(0, scl=Pin(11), sda=Pin(12), freq=400000)
+    print("act: BMI270 taken over:", bmi270.setup(i2c_int, ACT_ODR_HZ),
+          "at {} Hz".format(ACT_ODR_HZ))
+    _act["ok"] = True
+except Exception as _e:
+    print("act: BMI270 NOT taken over ({}) — Act.peak_mg() will be None, "
+          "touch falls back to M5.update()".format(_e))
+    i2c_int = None
+
+
+def _reopen_bus(why=None):
+    """Take the internal bus back after something of the M5 driver's used
+    it. MEASURED on the board (2026-09-30, one call at a time, the IMU's
+    chip id read after each):
+        kills our handle (every read then fails, error 259):
+            machine.RTC().datetime(<set>)   — the clock chip is on this bus
+            M5.Power.*                      — so is the PMIC
+            M5.Display.setBrightness()      — the backlight goes through it
+            M5.update()
+        harmless: time.localtime(), RTC().datetime() read, Widgets labels,
+            Speaker.stop(), bluetooth and WLAN coming up
+    and opening I2C(0) again recovers it every time, with the IMU's
+    configuration and FIFO untouched. So: call this after any of the
+    first kind. The act pump also calls it on its own after a few failed
+    reads, for whatever is not on the list yet."""
+    global i2c_int
+    if i2c_int is None:
+        return
+    try:
+        i2c_int = I2C(0, scl=Pin(11), sda=Pin(12), freq=400000)
+        if why:
+            print("bus: re-opened after {}".format(why))
+    except Exception as e:
+        print("bus: re-open failed ({})".format(e))
+
+
+class _Act:
+    """The surface as a drum. Every number is milli-g of high-passed
+    acceleration (gravity and slow tilt removed, ~0.3 s), so a still desk
+    reads well under 1 mg whatever way up the box sits."""
+
+    def peak_mg(self):
+        """The largest peak in the last ~0.3 s: one key tap shows here.
+        None without the sensor."""
+        return _act["peak"] if _act["ok"] else None
+
+    def rms_mg(self):
+        """RMS over the last block (50 ms): the hum, not the taps."""
+        return _act["rms"] if _act["ok"] else None
+
+    def floor_mg(self):
+        """The quietest block RMS in the last ~4 s: what THIS surface
+        reads with nothing happening — the reference for everything else.
+        None until 4 s have passed."""
+        return _act["floor"] if _act["ok"] else None
+
+    def rate_hz(self):
+        """Samples the pump actually got last second (should be ~ACT_ODR_HZ)."""
+        return _act["rate"]
+
+    def age_ms(self):
+        return time.ticks_diff(time.ticks_ms(), _act["t_ms"])
+
+    def ok(self):
+        return _act["ok"]
+
+
+Act = _Act()
 
 # ── The senses and the actuator, in the shape of M5's own modules ───────────
 # Module-level state the pump/tasks write and instincts only read.
 
-_range = {"mm": None, "t_ms": 0, "ok": _range_present, "errors": 0}
+_range = {"mm": None, "t_ms": 0, "ok": _range_present, "errors": 0,
+          "why": "no pulse", "late": 0}
 
 
 class _Range:
@@ -181,8 +400,15 @@ class _Range:
     def ok(self):
         return _range["ok"]
 
+    def why(self):
+        """The last ping, for logs: ok / far (the unit heard nothing back)
+        / near / late (the runtime missed the echo; the reading stood) /
+        no pulse (the unit is not answering)."""
+        return _range["why"]
 
-_desk = idasen.BleDesk(DESK_MAC) if DESK_MAC else idasen.VirtualDesk(DESK_START_MM)
+
+_desk = (desklib.BleDesk(DESK_MAC, DESK_ADDR_TYPE) if DESK_KIND == "ble"
+         else desklib.VirtualDesk(DESK_START_MM))
 _desk._log = print
 
 
@@ -235,9 +461,10 @@ class _Desk:
 
     def result(self):
         """The outcome of the LAST commanded move, consumed on read:
-        (how, from_mm, at_mm, seconds) with how in arrived / interrupted /
-        timeout / lost, or None if nothing has finished since you last
-        asked."""
+        (how, from_mm, at_mm, seconds) with how in arrived / interrupted
+        (paddle, obstacle, or a stop) / not_started / busy (they were
+        moving it by hand) / lost (link) / failed, or None if nothing has
+        finished since you last asked."""
         r = _desk.last_result
         _desk.last_result = None
         return r
@@ -273,10 +500,19 @@ class _Touch:
 Touch = _Touch()
 
 
+_TOUCH_ADDR = 0x38      # FT6336: TD_STATUS at 0x02, low nibble = touches
+_tbuf = bytearray(5)
+
+
 def _poll_touch():
     global _touch_flag, _touch_last, _touch_down
     try:
-        down = M5.Touch.getCount() > 0
+        if i2c_int is not None:
+            i2c_int.readfrom_mem_into(_TOUCH_ADDR, 0x02, _tbuf)
+            down = (_tbuf[0] & 0x0F) > 0
+        else:
+            M5.update()
+            down = M5.Touch.getCount() > 0
     except Exception:
         return
     if down and not _touch_down:
@@ -286,25 +522,59 @@ def _poll_touch():
 
 
 # ── The perception pump: the ultrasonic unit, and the body rule ────────────
+# ping, sleep READ_AT_MS, read: the read blocks ~12 ms with someone at the
+# desk and ~38 ms for the unit's no-return sentinel (the empty desk, most
+# of the day), at 5 Hz. A late wake is recovered or dropped by the driver,
+# never misread; "no pulse" five times in a row is the unit gone.
 
 async def range_pump():
     global _range
     if not _range["ok"]:
         return
     fails = 0
+    # How punctual the wake is, said once a minute on serial: the whole
+    # driver rests on read() being entered before the echo rises at 41 ms.
+    st_n = st_late = st_sum = st_max = 0
     while True:
+        t0 = time.ticks_ms()
         try:
-            ultrasonic.trigger(i2c_a)
-            await asyncio.sleep_ms(ultrasonic.WAIT_MS)
-            mm = ultrasonic.read(i2c_a)
-            _range["mm"] = mm
-            _range["t_ms"] = time.ticks_ms()
-            fails = 0
+            if not _us.ping():                      # the line is still high
+                await asyncio.sleep_ms(50)
+                continue
+            await asyncio.sleep_ms(ultrasonic.READ_AT_MS)
+            mm = _us.read()
+            _range["why"] = _us.why
+            _range["late"] = _us.late
+            st_n += 1
+            st_sum += _us.el_us
+            if _us.el_us > st_max:
+                st_max = _us.el_us
+            if _us.why == "late":
+                st_late += 1
+            if st_n >= 300:
+                print("range: {} pings, {} lost to a late wake; read() entered {:.1f} ms after "
+                      "the ping on average, {:.1f} at worst (the echo rises at {:.1f})".format(
+                          st_n, st_late, st_sum / st_n / 1000, st_max / 1000,
+                          ultrasonic.START_US / 1000))
+                st_n = st_late = st_sum = st_max = 0
+            if mm is None:
+                if _us.why == "no pulse":
+                    fails += 1
+                    _range["errors"] += 1
+                    if fails == 5:
+                        print("range: no pulse 5 pings in a row — is the unit still on Port B?")
+                    await asyncio.sleep_ms(1000)
+                    continue
+                # "late": nothing to publish this ping; the last reading stands
+            else:
+                _range["mm"] = mm
+                _range["t_ms"] = time.ticks_ms()
+                fails = 0
         except Exception as e:
             fails += 1
             _range["errors"] += 1
             if fails == 5:
-                print("range: 5 errors in a row ({}) — is the unit still on Port A?".format(e))
+                print("range: 5 errors in a row ({})".format(e))
             await asyncio.sleep_ms(1000)
             continue
         # THE BODY RULE, the acting half: a commanded move under a person
@@ -313,7 +583,138 @@ async def range_pump():
             _desk.stop()
             send("LOG: stopped the desk at {:.0f} mm — someone came within {:.0f} mm".format(
                 _desk.height_mm() or 0, _range["mm"]))
-        await asyncio.sleep_ms(max(0, RANGE_EVERY_MS - ultrasonic.WAIT_MS))
+        await asyncio.sleep_ms(max(0, RANGE_EVERY_MS - time.ticks_diff(time.ticks_ms(), t0)))
+
+
+# ── The PIR pump: poll the line, latch what the instinct and the rows need ──
+
+async def pir_pump():
+    if not _pir["ok"]:
+        return
+    was = False
+    rises = _pir["rises"]
+    while True:
+        now = time.ticks_ms()
+        h = _pir_pin.value() == 1
+        if h:
+            _pir["t_high"] = now
+            _pir["seen"] = True         # the instinct's latch (Pir.seen())
+            _pir["row"] = True          # the ground-truth row's own latch
+            if not was:
+                rises.append(now)
+        while rises and time.ticks_diff(now, rises[0]) > 60000:
+            rises.pop(0)
+        _pir["high"] = h
+        was = h
+        await asyncio.sleep_ms(PIR_POLL_MS)
+
+
+# ── Ground-truth rows: the raw senses on USB serial, for the host ──────────
+# GT,t_ms,mm,why,pir,height_mm,move,act_mg — one line per TRUTH_EVERY_MS.
+#   mm      Range's last reading; 0 = no echo; empty = no sensor
+#   pir     1 if the line was high at any moment since the previous row
+#   move    0 still, 1 the desk is moving by THEIR hand, 2 by ours
+#   act_mg  Act's 0.3 s peak
+# Read by tools/ground_truth.py, which stamps each with the host clock.
+# t_ms is ticks_ms(): it wraps every 12.4 days, which the host sees as a
+# restart. Every other line this runtime prints is left as it is; the
+# "GT," prefix is what tells a row from the rest.
+
+async def truth_pump():
+    if not TRUTH_ROWS:
+        return
+    print("GT# t_ms,mm,why,pir,height_mm,move,act_mg")
+    while True:
+        await asyncio.sleep_ms(TRUTH_EVERY_MS)
+        mm = _range["mm"] if _range["ok"] else None
+        h = _desk.height_mm()
+        p = ""
+        if _pir["ok"]:
+            p = 1 if _pir["row"] else 0
+            _pir["row"] = False
+        print("GT,{},{},{},{},{},{},{}".format(
+            time.ticks_ms(),
+            "" if mm is None else "{:.0f}".format(mm),
+            _range["why"] if _range["ok"] else "absent",
+            p,
+            "" if h is None else "{:.0f}".format(h),
+            2 if _desk.commanded() else (1 if _desk.moving() else 0),
+            "{:.1f}".format(_act["peak"]) if _act["ok"] else ""))
+
+
+# ── The activity pump: drain the IMU's FIFO, keep peak / RMS / floor ───────
+# One burst read per block; per sample a fixed-point gravity tracker and
+# the squared magnitude of what is left. imu_viz's arithmetic, minus the
+# screen. The block statistics are what the instinct reads; the samples
+# themselves never leave this function.
+
+async def act_pump():
+    if not _act["ok"]:
+        return
+    buf = bytearray(bmi270.FRAME * 128)     # 128 frames = 320 ms at 400 Hz;
+                                            # a late block does not lose data
+    S = ACT_HP_SHIFT
+    lsb = bmi270.LSB_PER_G
+    ex = ey = ez = None
+    peaks = [0.0] * ACT_PEAK_BLOCKS
+    pi = 0
+    floors = []
+    n_s = 0
+    t_rate = time.ticks_ms()
+    fails = 0
+    while True:
+        await asyncio.sleep_ms(ACT_BLOCK_MS)
+        try:
+            n = bmi270.read_fifo(i2c_int, buf)
+        except OSError as e:
+            _act["errors"] += 1
+            fails += 1
+            if fails == 3:
+                # three in a row is not the odd NACK: something took the bus
+                _reopen_bus("{} failed reads ({})".format(fails, e))
+            elif fails % 20 == 0:
+                print("act: {} bus errors in a row ({}) — the IMU has gone quiet".format(fails, e))
+                _reopen_bus()
+            continue
+        fails = 0
+        if n == 0:
+            continue
+        pk2 = 0
+        ss = 0
+        cnt = 0
+        for off in range(0, n, bmi270.FRAME):
+            ax, ay, az = struct.unpack_from("<hhh", buf, off)
+            if ex is None:
+                ex, ey, ez = ax << S, ay << S, az << S
+            ex += ax - (ex >> S)
+            cx = ax - (ex >> S)
+            ey += ay - (ey >> S)
+            cy = ay - (ey >> S)
+            ez += az - (ez >> S)
+            cz = az - (ez >> S)
+            m2 = cx * cx + cy * cy + cz * cz
+            ss += m2
+            if m2 > pk2:
+                pk2 = m2
+            cnt += 1
+        peak = math.sqrt(pk2) / lsb * 1000.0
+        rms = math.sqrt(ss / cnt) / lsb * 1000.0
+        peaks[pi] = peak
+        pi = (pi + 1) % ACT_PEAK_BLOCKS
+        floors.append(rms)
+        if len(floors) > ACT_FLOOR_BLOCKS:
+            floors.pop(0)
+        now = time.ticks_ms()
+        _act["peak"] = max(peaks)
+        _act["rms"] = rms
+        if len(floors) >= ACT_FLOOR_BLOCKS:
+            _act["floor"] = min(floors)
+        _act["t_ms"] = now
+        n_s += cnt
+        if time.ticks_diff(now, t_rate) >= 1000:
+            _act["rate"] = n_s
+            n_s = 0
+            t_rate = now
 
 
 # ── Config ─────────────────────────────────────────────────────────────────
@@ -419,22 +820,29 @@ class WebSocket:
         return WebSocket(sock)
 
     async def recv(self):
-        header = await self._reader.readexactly(2)
-        opcode = header[0] & 0x0F
-        if opcode == 0x8:
-            return None
-        length = header[1] & 0x7F
-        if length == 126:
-            length = int.from_bytes(await self._reader.readexactly(2), "big")
-        elif length == 127:
-            length = int.from_bytes(await self._reader.readexactly(8), "big")
-        payload = await self._reader.readexactly(length)
-        if opcode == 0x1:
-            return payload.decode()
-        if opcode == 0x9:
-            self._send_frame(0xA, payload, mask=True)
-            return await self.recv()
-        return payload
+        # A loop, not recursion, across pings: the spine's library pings
+        # every 20 s and a desk hears little else for hours, so answering a
+        # ping with `return await self.recv()` nested one frame per ping
+        # and hit MicroPython's stack limit after ~50 of them — the link
+        # dropped every 1003 s all day (2026-10-01: "recv error: maximum
+        # recursion depth", then a BOOT line with wake=reconnect).
+        while True:
+            header = await self._reader.readexactly(2)
+            opcode = header[0] & 0x0F
+            if opcode == 0x8:
+                return None
+            length = header[1] & 0x7F
+            if length == 126:
+                length = int.from_bytes(await self._reader.readexactly(2), "big")
+            elif length == 127:
+                length = int.from_bytes(await self._reader.readexactly(8), "big")
+            payload = await self._reader.readexactly(length)
+            if opcode == 0x9:
+                self._send_frame(0xA, payload, mask=True)
+                continue
+            if opcode == 0x1:
+                return payload.decode()
+            return payload
 
     def send(self, text):
         data = text.encode() if isinstance(text, str) else text
@@ -541,6 +949,18 @@ async def _flush_journal(sock):
                 "to think folded into this one".format(n, asks))
 
 
+class _M5Proxy:
+    """M5 for instinct code, with update() made harmless: the runtime owns
+    the internal bus, and every creature's instinct habitually calls
+    M5.update() at the top of its loop. Everything else passes through."""
+
+    def update(self):
+        pass
+
+    def __getattr__(self, name):
+        return getattr(M5, name)
+
+
 INSTINCT_ENV = {
     "send": send,
     "reflect": reflect,
@@ -548,12 +968,13 @@ INSTINCT_ENV = {
     "time": time,
     "struct": struct,
     "math": math,
-    "M5": M5,
-    "Imu": Imu,
+    "M5": _M5Proxy(),
     "Speaker": Speaker,
-    "Widgets": Widgets,
+    # no Widgets: the display is the runtime's, not the instinct's
     "mem": MEM,
+    "Act": Act,
     "Range": Range,
+    "Pir": Pir,
     "Desk": Desk,
     "Touch": Touch,
     # Calc, narrowed to what a desk can use: Gate (the seed's presence sense
@@ -642,12 +1063,12 @@ async def heartbeat():
     last_stat = 0
     last_hb = 0
     while True:
-        M5.update()
         _poll_touch()
         if DISPLAY_MODE == "debug":
             if not display_lit:
                 try:
                     M5.Display.setBrightness(80)
+                    _reopen_bus()   # the backlight goes through the PMIC, on our bus
                 except Exception:
                     pass
                 display_lit = True
@@ -668,13 +1089,20 @@ async def heartbeat():
                 stat_lbls[2].setText("desk {} {}".format(
                     _desk.kind(), "linked" if _desk.connected() else "NO LINK"))
                 mm = _range["mm"]
-                stat_lbls[3].setText("range {}".format(
+                stat_lbls[3].setText("range {}  pir {}".format(
                     "absent" if not _range["ok"] else
                     "no echo" if mm == 0 else
-                    "?" if mm is None else "{:.0f}mm".format(mm)))
+                    "?" if mm is None else "{:.0f}mm".format(mm),
+                    "-" if not _pir["ok"] else ("HIGH" if _pir["high"] else "low")))
                 stat_lbls[4].setText("{}".format(
                     "{:02d}:{:02d}".format(*time.localtime()[3:5]) if _clock_set
                     else "up {}s".format(time.ticks_ms() // 1000)))
+                stat_lbls[5].setText(
+                    "act absent" if not _act["ok"] else
+                    "act {:.1f}mg floor {} {}Hz".format(
+                        _act["peak"],
+                        "?" if _act["floor"] is None else "{:.1f}".format(_act["floor"]),
+                        _act["rate"]))
                 last_stat = time.ticks_ms()
         else:
             stat_lbls = None
@@ -682,6 +1110,7 @@ async def heartbeat():
                 # peek, without consuming the tap — that is the instinct's
                 try:
                     M5.Display.setBrightness(80)
+                    _reopen_bus()   # the backlight goes through the PMIC, on our bus
                 except Exception:
                     pass
                 h = _desk.height_mm()
@@ -693,6 +1122,7 @@ async def heartbeat():
                 Widgets.fillScreen(0x000000)
                 try:
                     M5.Display.setBrightness(0)
+                    _reopen_bus()   # the backlight goes through the PMIC, on our bus
                 except Exception:
                     pass
                 display_lit = False
@@ -717,6 +1147,7 @@ def _set_clock(msg):
         local = int(u) + int(off) - epoch_off
         tm = time.gmtime(local)
         machine.RTC().datetime((tm[0], tm[1], tm[2], tm[6], tm[3], tm[4], tm[5], 0))
+        _reopen_bus()       # setting the clock writes the clock chip, on OUR bus
         _clock_set = True
         print("clock: {:02d}:{:02d}".format(tm[3], tm[4]))
     except Exception as e:
@@ -726,19 +1157,19 @@ def _set_clock(msg):
 def _boot_line(reason, down_s=None):
     clock = (" clock={:02d}:{:02d}".format(*time.localtime()[3:5])
              if _clock_set else "")
-    try:
-        vbat = M5.Power.getBatteryVoltage()
-        vbus = M5.Power.getVBUSVoltage()
-    except Exception:
-        vbat, vbus = 0, 0
+    # NOT M5.Power here: it would take the internal bus from the runtime
+    # (see _VBAT0 at the top). The values are the ones read at power-on.
+    vbat, vbus = _VBAT0, _VBUS0
     h = _desk.height_mm()
     return ("BOOT: cause={} uptime={}s vbat={}mV vbus={}mV mode={} keepalive={} "
-            "iv={} desk={}:{}:{} range={} wake={}".format(
+            "iv={} desk={}:{}:{} range={} pir={} act={} wake={}".format(
                 _RESET_CAUSES.get(_rc, _rc), time.ticks_ms() // 1000, vbat, vbus,
                 "live", HEARTBEAT_INTERVAL, instinct_version,
                 _desk.kind(), "linked" if _desk.connected() else "unlinked",
                 "?" if h is None else "{:.0f}mm".format(h),
-                "ok" if _range["ok"] else "absent", reason)
+                "ok" if _range["ok"] else "absent",
+                "G{}".format(PIR_PIN) if _pir["ok"] else "absent",
+                "{}hz".format(ACT_ODR_HZ) if _act["ok"] else "absent", reason)
             + ("" if down_s is None else " down={}s".format(down_s))
             + clock)
 
@@ -813,7 +1244,10 @@ async def main():
     asyncio.create_task(heartbeat())
     # Senses and the desk link run regardless of WiFi/spine state.
     asyncio.create_task(range_pump())
+    asyncio.create_task(pir_pump())
+    asyncio.create_task(act_pump())
     asyncio.create_task(_desk.task())
+    asyncio.create_task(truth_pump())
     while True:
         try:
             await ws_listener()

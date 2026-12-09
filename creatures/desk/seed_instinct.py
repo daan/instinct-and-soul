@@ -22,9 +22,12 @@ async def run():
     ARRIVE_HOLD_S = 5.0      # a passer-by is not an arrival
     LEAVE_HOLD_S = 90.0      # a reach into a drawer is not a leaving
     ACT_TAU_S = 10.0         # how slowly "busy" fades after the last keystroke
-    ACT_MG = 2.5             # milli-g of surface vibration that counts as
-                             # working — GUESSED; the tuner's `activity`
-                             # recipe is where this number gets measured
+    ACT_MG = 5.0             # milli-g of surface vibration that counts as
+                             # working: Act.peak_mg() (the biggest tap in
+                             # 0.3 s, high-passed) averaged over ACT_TAU_S.
+                             # GUESSED from the bench, where typing showed
+                             # as ~10 mg peaks over a floor under 1 mg; the
+                             # tuner's `activity` recipe measures it here
     STAND_ABOVE_MM = 950.0   # a height above this is standing — until I
                              # have learned where THEIR sit and stand are
     SIT_MM = 720.0           # defaults for my own moves, until learned
@@ -149,7 +152,7 @@ async def run():
             Desk.kind(), cm(Desk.height_mm()),
             "ok" if Range.ok() else "ABSENT"))
         if Desk.kind() == "virtual":
-            note("(my desk is a pretend one until DESK_MAC is set — it "
+            note("(my desk is a pretend one until DESK_KIND is 'ble' — it "
                  "travels, but nothing in the room does)")
     else:
         mem["restarts"] += 1
@@ -159,7 +162,6 @@ async def run():
                  mins(led["stand"]), led["my_moves"], led["their_moves"]))
 
     # working state — about this instant; does not need to survive a restart
-    win = Calc.Running(20)          # ~1 s of |accel| at 20 Hz
     act = 0.0                       # surface activity, milli-g
     last_t = now
     last_sample = now
@@ -178,12 +180,12 @@ async def run():
         last_t = now
         if dt < 0 or dt > 5.0:
             dt = 0.0
-        M5.update()
 
         # ── activity: the surface as a drum ───────────────────────────────
-        a = Imu.getAccel()
-        win.push(math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]))
-        act = mem["act_ema"].update(win.std() * 1000.0, now)
+        # the pump keeps the peak of the last 0.3 s; I keep a 10 s memory
+        # of it so "busy" outlasts the pause between two sentences
+        pk = Act.peak_mg()
+        act = mem["act_ema"].update(pk if pk is not None else 0.0, now)
         busy = act > ACT_MG
 
         # ── presence: the beam, gated ─────────────────────────────────────
