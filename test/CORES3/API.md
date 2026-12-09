@@ -129,11 +129,13 @@ The CORES3 has three Grove ports on the side:
 
 | Port | Color | Function | Pin 1 (yellow) | Pin 2 (white) |
 |---|---|---|---|---|
-| A | red | I2C / generic | GPIO1 (SDA) | GPIO2 (SCL) |
+| A | red | I2C / generic | GPIO1 (SCL) | GPIO2 (SDA) |
 | B | black | IO | GPIO8 | GPIO9 |
 | C | blue | UART | GPIO17 (TX) | GPIO18 (RX) |
 
 5V and GND are on the red/black wires of the Grove cable.
+
+Port A I2C pin order verified 2026-12-09 with the M5 Thermal2 unit (0x32): SCL=G1, SDA=G2. Use `SoftI2C` there: hardware `I2C(1)` scans fine but M5's driver reclaims that port on the next `M5.update()` (reads then fail with `OSError: 259`).
 
 Grove modules use one of the two signal pins depending on the module. Don't assume — verify with a quick PWM sweep on each candidate pin.
 

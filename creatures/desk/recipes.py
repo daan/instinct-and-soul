@@ -1,7 +1,7 @@
 """
 recipes.py — instinct templates for the desk tuner.
 
-The body is a CoreS3 on the desk surface with an ultrasonic unit on Port A
+The body is a CoreS3 on the desk surface with an ultrasonic unit (the IO one) on Port B
 and a Linak desk over BLE (or the virtual one). The tuner's jobs before the
 first real day: see that the RANGE reads what a person at this desk reads
 (and what the empty chair reads), find the ACTIVITY level typing produces
@@ -38,18 +38,16 @@ RECIPES = {
         "args": [],
         "code": """
 async def run():
-    # Who is on Grove Port A? The ultrasonic unit answers at 0x57. The
-    # runtime tried both pin orders at boot; this shows the bus it kept.
-    from machine import I2C, Pin
-    for scl, sda in ((1, 2), (2, 1)):
-        try:
-            bus = I2C(0, scl=Pin(scl), sda=Pin(sda), freq=100000)
-            found = bus.scan()
-            send("port a scl={} sda={}: {}".format(
-                scl, sda, [hex(a) for a in found] or "nothing"))
-        except Exception as e:
-            send("port a scl={} sda={}: {}".format(scl, sda, e))
-    send("runtime says range {}".format("ok" if Range.ok() else "ABSENT"))
+    # Is the ultrasonic unit answering on Port B? The runtime's pump owns
+    # the pins (TRIG G9, ECHO G8), so this watches its readings rather
+    # than pinging beside it: five seconds of mm / why / age. "far" is
+    # the unit's own "nothing within 4.5 m"; "no pulse" is no unit.
+    send("runtime says range {} (boot probe)".format("ok" if Range.ok() else "ABSENT"))
+    for _ in range(25):
+        mm = Range.mm()
+        send("range {} | {} | age {}ms".format(
+            "none" if mm is None else "{:.0f}mm".format(mm), Range.why(), Range.age_ms()))
+        await asyncio.sleep_ms(200)
     while True:
         await asyncio.sleep(1)
 """,
@@ -89,33 +87,61 @@ async def run():
         await asyncio.sleep_ms(200)
 """,
     },
+    "pir": {
+        "args": [],
+        "code": """
+async def run():
+    # THE MOTION VIEW — the PIR on Port A (G1), tilted 45 degrees, beside
+    # the beam so the two can be compared. Walk past behind the chair, sit
+    # down, sit still, type, stand, leave. Watch for: how far away it still
+    # fires, how long it holds after you stop, and how soon sitting still
+    # goes quiet on it while the beam still reads you.
+    if not Pir.ok():
+        send("motion view: NO PIR — PIR_PIN is None or the pin setup failed")
+    send("motion view: walk past, sit, sit still, leave")
+    n = 0
+    while True:
+        seen = Pir.seen()
+        n += 1
+        if seen or n % 5 == 0:
+            mm = Range.mm()
+            ls = Pir.last_s()
+            send("pir {} | seen {} | last {} | {}/min | range {}".format(
+                "HIGH" if Pir.high() else "low ", "1" if seen else "0",
+                "never" if ls is None else "{:.1f}s ago".format(ls), Pir.per_min(),
+                "none" if mm is None else ("echo-" if mm == 0 else "{:.0f}mm".format(mm))))
+        await asyncio.sleep_ms(200)
+""",
+    },
     "activity": {
         "args": [],
         "code": """
 async def run():
-    # THE ACTIVITY VIEW — exactly the seed's sense: std of |accel| over
-    # ~1 s at 20 Hz, in milli-g, smoothed over 10 s. Hands off, then type,
-    # then mouse, then set a mug down. ACT_MG should sit between "hands
-    # off" and "typing" with room on both sides. Prints the 10 s smooth
-    # AND the raw 1 s figure, so a single knock is visible too.
-    win = Calc.Running(20)
+    # THE ACTIVITY VIEW — exactly the seed's sense: Act.peak_mg() (the
+    # biggest tap in 0.3 s, high-passed) smoothed over 10 s, next to the
+    # pump's own numbers. Hands off, then type, then mouse, then set a mug
+    # down. ACT_MG should sit between "hands off" and "typing" with room
+    # on both sides; the floor says what "hands off" is on THIS surface.
+    if not Act.ok():
+        send("activity view: NO IMU — the BMI270 takeover failed at boot")
     ema = Calc.Ema(10.0)
-    peak = 0.0
+    biggest = 0.0
     n = 0
     send("activity view: hands off first, then type")
     while True:
         now = time.ticks_ms() / 1000.0
-        a = Imu.getAccel()
-        win.push(math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]))
-        raw = win.std() * 1000.0
-        act = ema.update(raw, now)
-        if raw > peak:
-            peak = raw
+        pk = Act.peak_mg() or 0.0
+        act = ema.update(pk, now)
+        if pk > biggest:
+            biggest = pk
         n += 1
         if n % 20 == 0:
-            send("act {:5.2f}mg (10s) | raw {:5.2f}mg (1s) | peak {:5.2f}".format(
-                act, raw, peak))
-            peak = 0.0
+            fl = Act.floor_mg()
+            send("act {:5.2f}mg (10s) | peak {:5.1f}mg (0.3s) | biggest {:5.1f} | "
+                 "rms {:4.2f} | floor {} | {}Hz".format(
+                     act, pk, biggest, Act.rms_mg() or 0.0,
+                     "?" if fl is None else "{:.2f}".format(fl), Act.rate_hz()))
+            biggest = 0.0
         await asyncio.sleep_ms(50)
 """,
     },
@@ -211,8 +237,9 @@ async def run():
         "code": """
 async def run():
     # Find the desk's address: every advertiser seen in {secs} s, name and
-    # MAC. A Linak DPG usually advertises as "Desk 1234" or similar. Put
-    # the MAC into DESK_MAC in main.py and reflash.
+    # MAC. A Linak DPG advertises as "Desk 1234" (no service UUID). The
+    # runtime finds it by that name on its own; put the MAC into DESK_MAC
+    # in main.py only to pin one desk among several.
     import aioble
     send("ble scan for {secs}s...")
     seen = {{}}
@@ -233,16 +260,20 @@ async def run():
         "args": [],
         "code": """
 async def run():
-    send("imulog: raw accel means over 30 samples")
-    WINDOW = 30
-    ba = []
+    # The pump's block figures, every block, as CSV — for capturing a
+    # typing session to look at on the laptop. The raw samples never
+    # leave the pump; this is the finest view there is.
+    send("imulog: t_ms,peak_mg,rms_mg,floor_mg — one line per 50 ms block")
+    last = None
     while True:
-        ba.append(Imu.getAccel())
-        if len(ba) == WINDOW:
-            ma = [sum(v[i] for v in ba) / WINDOW for i in range(3)]
-            send("accel=({:.3f},{:.3f},{:.3f})".format(ma[0], ma[1], ma[2]))
-            ba.clear()
-        await asyncio.sleep_ms(10)
+        t = Act.age_ms()
+        if Act.ok() and t != last and t < 60:
+            last = t
+            fl = Act.floor_mg()
+            send("{},{:.2f},{:.2f},{}".format(
+                time.ticks_ms(), Act.peak_mg(), Act.rms_mg(),
+                "" if fl is None else "{:.2f}".format(fl)))
+        await asyncio.sleep_ms(25)
 """,
     },
     "off": {

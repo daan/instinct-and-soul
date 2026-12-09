@@ -39,6 +39,12 @@ stetho = "instinct_and_soul.creature_sim.stetho_tui:main"
 bake-mocap = "instinct_and_soul.mocaplib.extract:main"
 skeleton = "instinct_and_soul.mocaplib.serve:main"
 
+[project.optional-dependencies]
+groundtruth = [
+    "opencv-python-headless>=4.10",
+    "ultralytics>=8.3",
+]
+
 [build-system]
 requires = ["uv_build>=0.8.11,<0.9.0"]
 build-backend = "uv_build"
