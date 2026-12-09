@@ -605,6 +605,22 @@ def _poll_touch():
 # of the day), at 5 Hz. A late wake is recovered or dropped by the driver,
 # never misread; "no pulse" five times in a row is the unit gone.
 
+# ── DIAGNOSTIC (2026-12-09): who holds the loop when a ping wakes late ─────
+# Each task stamps itself when it resumes; a range wake that comes late
+# (> LATE_DIAG_MS after the ping) records the last stamp — the task that ran
+# last without yielding — and whether a GC ran meanwhile (free memory went
+# UP between ping and wake). Still "ping" = no stamped task ran: the BLE
+# desk, the instinct, or MicroPython itself. Summarised in the range line.
+LATE_DIAG_MS = 30
+_mk = ["", 0]
+_late_who = {}
+
+
+def _mark(name):
+    _mk[0] = name
+    _mk[1] = time.ticks_ms()
+
+
 async def range_pump():
     global _range
     if not _range["ok"]:
@@ -619,7 +635,21 @@ async def range_pump():
             if not _us.ping():                      # the line is still high
                 await asyncio.sleep_ms(50)
                 continue
+            _mark("ping")
             await asyncio.sleep_ms(ultrasonic.READ_AT_MS)
+            _wk = time.ticks_diff(time.ticks_ms(), t0)
+            if _wk > LATE_DIAG_MS:
+                _who = _mk[0]
+                _seg = time.ticks_diff(time.ticks_ms(), _mk[1])
+                c = _late_who.get(_who)
+                if c is None:
+                    _late_who[_who] = [1, _wk, _seg]
+                else:
+                    c[0] += 1
+                    if _wk > c[1]:
+                        c[1] = _wk
+                    if _seg > c[2]:
+                        c[2] = _seg
             mm = _us.read()
             _range["why"] = _us.why
             _range["late"] = _us.late
@@ -634,6 +664,10 @@ async def range_pump():
                       "the ping on average, {:.1f} at worst (the echo rises at {:.1f})".format(
                           st_n, st_late, st_sum / st_n / 1000, st_max / 1000,
                           ultrasonic.START_US / 1000))
+                if _late_who:
+                    print("range: wakes >{} ms by last task (n, worst wake ms, its run ms): {}".format(
+                        LATE_DIAG_MS, " ".join("{}={}".format(k, v) for k, v in _late_who.items())))
+                    _late_who.clear()
                 st_n = st_late = st_sum = st_max = 0
             if mm is None:
                 if _us.why == "no pulse":
@@ -664,6 +698,9 @@ async def range_pump():
         if _thermal["ok"]:
             thermal_poll()              # after the echo, never during it —
             thermal_emit()              # the 3 KB print too (blocks for ms)
+        if _stat["want"]:
+            _mark("display")
+            _draw_stats()               # 70-85 ms of SPI: here, never mid-ping
         await asyncio.sleep_ms(max(0, RANGE_EVERY_MS - time.ticks_diff(time.ticks_ms(), t0)))
 
 
@@ -757,6 +794,7 @@ async def truth_pump():
     print("GT# t_ms,mm,why,pir,height_mm,move,act_mg")
     while True:
         await asyncio.sleep_ms(TRUTH_EVERY_MS)
+        _mark("truth")
         mm = _range["mm"] if _range["ok"] else None
         h = _desk.height_mm()
         p = ""
@@ -795,6 +833,7 @@ async def act_pump():
     fails = 0
     while True:
         await asyncio.sleep_ms(ACT_BLOCK_MS)
+        _mark("act")
         try:
             n = bmi270.read_fifo(i2c_int, buf)
         except OSError as e:
@@ -1043,6 +1082,7 @@ def _typed(msg):
 
 def send(msg, urgent=False):
     """Write one line to the journal. Does NOT summon the soul."""
+    _mark("instinct")
     msg = _typed(msg)
     JOURNAL.append((time.ticks_ms(), msg))
     if len(JOURNAL) > JOURNAL_MAX:
@@ -1187,13 +1227,56 @@ async def session_start_cleanup():
 
 DISPLAY_OFF_AFTER_S = 30
 
+_stat = {"lbls": None, "txt": None, "want": False}
+
+
+def _draw_stats():
+    """The debug panel: six lines, each redrawn only when its text changed.
+    Called from the range pump's gap (or heartbeat, without the ultrasonic)."""
+    _stat["want"] = False
+    if _stat["lbls"] is None:
+        Widgets.fillScreen(0x000000)
+        _stat["lbls"] = [Widgets.Label("", 8, 10 + 32 * i, 1.0, 0xFFFFFF,
+                                       0x000000, Widgets.FONTS.DejaVu24)
+                         for i in range(6)]
+        _stat["txt"] = [None] * 6
+    h = _desk.height_mm()
+    mm = _range["mm"]
+    lines = (
+        "desk  v{}  {}".format(instinct_version, "ws up" if ws else "ws DOWN"),
+        "height {}  {}".format(
+            "?" if h is None else "{:.0f}mm".format(h),
+            ("-> {:.0f}".format(_desk.target_mm()) if _desk.commanded()
+             else ("moving" if _desk.moving() else ""))),
+        "desk {} {}".format(_desk.kind(), "linked" if _desk.connected() else "NO LINK"),
+        "range {}  {}".format(
+            "absent" if not _range["ok"] else
+            "no echo" if mm == 0 else
+            "?" if mm is None else "{:.0f}mm".format(mm),
+            ("pir " + ("HIGH" if _pir["high"] else "low")) if _pir["ok"] else
+            ("th {:.1f}C x{}".format(_thermal["med"] / 128 - 64, _thermal["frames"])
+             if _thermal["ok"] else "pir -")),
+        "{}".format("{:02d}:{:02d}".format(*time.localtime()[3:5]) if _clock_set
+                    else "up {}s".format(time.ticks_ms() // 1000)),
+        "act absent" if not _act["ok"] else
+        "act {:.1f}mg floor {} {}Hz".format(
+            _act["peak"],
+            "?" if _act["floor"] is None else "{:.1f}".format(_act["floor"]),
+            _act["rate"]))
+    txt = _stat["txt"]
+    for i in range(6):
+        if lines[i] != txt[i]:
+            _stat["lbls"][i].setText(lines[i])
+            txt[i] = lines[i]
+
+
 async def heartbeat():
     display_on_until = time.ticks_ms() + DISPLAY_OFF_AFTER_S * 1000
     display_lit = True
-    stat_lbls = None
     last_stat = 0
     last_hb = 0
     while True:
+        _mark("touch")
         _poll_touch()
         if DISPLAY_MODE == "debug":
             if not display_lit:
@@ -1204,41 +1287,18 @@ async def heartbeat():
                     pass
                 display_lit = True
             if time.ticks_diff(time.ticks_ms(), last_stat) > 1000:
-                if stat_lbls is None:
-                    Widgets.fillScreen(0x000000)
-                    stat_lbls = [Widgets.Label("", 8, 10 + 32 * i, 1.0, 0xFFFFFF,
-                                               0x000000, Widgets.FONTS.DejaVu24)
-                                 for i in range(6)]
-                    stat_lbls[0].setText("desk  v{}".format(instinct_version))
-                stat_lbls[0].setText("desk  v{}  {}".format(
-                    instinct_version, "ws up" if ws else "ws DOWN"))
-                h = _desk.height_mm()
-                stat_lbls[1].setText("height {}  {}".format(
-                    "?" if h is None else "{:.0f}mm".format(h),
-                    ("-> {:.0f}".format(_desk.target_mm()) if _desk.commanded()
-                     else ("moving" if _desk.moving() else ""))))
-                stat_lbls[2].setText("desk {} {}".format(
-                    _desk.kind(), "linked" if _desk.connected() else "NO LINK"))
-                mm = _range["mm"]
-                stat_lbls[3].setText("range {}  {}".format(
-                    "absent" if not _range["ok"] else
-                    "no echo" if mm == 0 else
-                    "?" if mm is None else "{:.0f}mm".format(mm),
-                    ("pir " + ("HIGH" if _pir["high"] else "low")) if _pir["ok"] else
-                    ("th {:.1f}C x{}".format(_thermal["med"] / 128 - 64, _thermal["frames"])
-                     if _thermal["ok"] else "pir -")))
-                stat_lbls[4].setText("{}".format(
-                    "{:02d}:{:02d}".format(*time.localtime()[3:5]) if _clock_set
-                    else "up {}s".format(time.ticks_ms() // 1000)))
-                stat_lbls[5].setText(
-                    "act absent" if not _act["ok"] else
-                    "act {:.1f}mg floor {} {}Hz".format(
-                        _act["peak"],
-                        "?" if _act["floor"] is None else "{:.1f}".format(_act["floor"]),
-                        _act["rate"]))
+                # Drawn by the range pump in its gap after the echo, not
+                # here: a redraw takes 70-85 ms, and started inside the
+                # 20 ms after a ping it cost that ping (2026-12-09, ~10 a
+                # minute — the whole of the late-wake losses). With no
+                # ultrasonic there is no window to protect: draw here.
+                if _range["ok"]:
+                    _stat["want"] = True
+                else:
+                    _draw_stats()
                 last_stat = time.ticks_ms()
         else:
-            stat_lbls = None
+            _stat["lbls"] = None
             if _touch_flag and not display_lit:
                 # peek, without consuming the tap — that is the instinct's
                 try:
@@ -1260,6 +1320,7 @@ async def heartbeat():
                     pass
                 display_lit = False
         await asyncio.sleep(0.05)
+        _mark("heartbeat")
         if time.ticks_diff(time.ticks_ms(), last_hb) > HEARTBEAT_INTERVAL * 1000:
             last_hb = time.ticks_ms()
             try:
@@ -1367,6 +1428,7 @@ async def ws_listener():
         except Exception as e:
             print("ws: recv error:", e)
             break
+        _mark("ws")
         if msg is None:
             print("ws: closed by server")
             break
