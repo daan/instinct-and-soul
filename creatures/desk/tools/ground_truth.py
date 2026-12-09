@@ -109,6 +109,11 @@ LOGS = os.path.abspath(os.path.join(HERE, "..", "logs"))
 GT_ROW = re.compile(r"^GT,(\d+),(\d*),([a-z ]*),([01]?),(\d*),([012]),([\d.]*)\s*$")
 # the bench tool's row (tools/sense_viz.py): t_ms,mm,why,pir,pir_g1,pir_g2
 BENCH_ROW = re.compile(r"^(\d+),(\d+),([a-z ]+),([01]),([01]),([01])\s*$")
+# the runtime's thermal row (main.py, THERMAL): TH,t_ms,med_raw,<768 u16 LE as hex>
+TH_ROW = re.compile(r"^TH,(\d+),(\d+),([0-9a-f]{3072})\s*$")
+TH_COLUMNS = ["host_t", "iso", "t_ms", "med_c", "max_c", "max_x", "max_y",
+              "warm15", "warm25", "warm40", "frame_hex"]
+TH_DELTAS = (1.5, 2.5, 4.0)            # warmNN = pixels more than N.N C above the median
 SENSE_COLUMNS = ["host_t", "iso", "t_ms", "mm", "why", "pir", "height_mm", "move", "act_mg"]
 LABEL_COLUMNS = ["host_t", "iso", "n_person", "conf", "x0", "y0", "x1", "y1", "box_w", "box_h", "at_desk",
                  "n_near", "n_far", "state"]
@@ -122,7 +127,7 @@ CLIP_MAX_S = 40                        # a clip held open by a desk move ends he
 STATES = ("none", "near", "desk")      # none = nobody, or only far people
 MOVES = {"0": "still", "1": "theirs", "2": "mine"}
 # lines from the box worth showing without --verbose: its hardware coming up or failing
-BOX_SHOW = ("range:", "pir:", "act:", "desk:", "reset cause")
+BOX_SHOW = ("range:", "pir:", "thermal:", "act:", "desk:", "reset cause")
 BENCH_HELP = "box (--bench): display on|off|auto, log on|off, serial on|off, present <mm>, status, help"
 LOCAL_HELP = "/rec on|off (override office hours until the next boundary), /snap, /help, /quit"
 
@@ -137,6 +142,21 @@ def hhmm(t):
 
 def day_str(t):
     return datetime.fromtimestamp(t).strftime("%Y%m%d")
+
+
+def thermal_summary(t_ms, med_raw, hexframe):
+    """One TH row as thermal.csv columns: the unit's median, the hottest
+    pixel and where, how many pixels are warmer than the median by each of
+    TH_DELTAS, and the raw frame (kept whole, so any rule can be tried
+    later). degC = raw / 128 - 64; row-major 32x24 as the unit sees it."""
+    import struct as _st
+    px = _st.unpack("<768H", bytes.fromhex(hexframe))
+    med = int(med_raw)
+    hi = max(px)
+    i = px.index(hi)
+    warm = [sum(1 for v in px if v > med + d * 128) for d in TH_DELTAS]
+    return [int(t_ms), "%.2f" % (med / 128 - 64), "%.2f" % (hi / 128 - 64),
+            i % 32, i // 32] + warm + [hexframe]
 
 
 class DayFiles:
@@ -477,6 +497,7 @@ class SerialLogger(threading.Thread):
         self.s = session
         self.last = None            # (host_t, mm, why, pir, height, move)
         self.rows = 0
+        self.th_rows = 0
         self.reboots = 0
         self.stop = threading.Event()
         self.err = None
@@ -546,6 +567,16 @@ class SerialLogger(threading.Thread):
                             continue
                         t = time.time()
                         line = raw.decode("utf-8", "replace").strip()
+                        if line.startswith("TH,"):
+                            # a thermal frame: thermal.csv, never serial.log
+                            mt = TH_ROW.match(line)
+                            if mt and self.s.recording:
+                                df.csv("thermal.csv", TH_COLUMNS, t).writerow(
+                                    ["%.3f" % t, iso(t)] + thermal_summary(*mt.groups()))
+                                self.th_rows += 1
+                            elif not mt:
+                                note(t, "# dropped malformed TH row (%d chars)" % len(line))
+                            continue
                         m = GT_ROW.match(line)
                         if m:
                             t_ms, mm, why, pir, height, move, act = m.groups()
@@ -1078,6 +1109,8 @@ class Session:
             elif self.recording:
                 parts.append("camera: -" + (" [%s]" % self.cam.err if self.cam.err else ""))
         parts.append("rows %d" % self.ser.rows)
+        if self.ser.th_rows:
+            parts.append("thermal %d" % self.ser.th_rows)
         if self.cam:
             parts.append("frames %d  clips %d%s" % (self.cam.frames, self.cam.clips,
                          "  DISAGREE %d" % self.cam.disagreements if self.cam.disagreements else ""))

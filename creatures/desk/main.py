@@ -62,6 +62,13 @@ Runtime provides to instinct code:
   instinct's senses are the surface, the beam and the PIR; its voice is
   the height of the desk.
 
+THERMAL (logging only, 2026-12-09). An M5 Thermal2 (MLX90640, 32x24) took
+the PIR's place on Grove Port A. It is NOT a sense yet: the instinct cannot
+see it (Pir stays, and reports ok() False with PIR_PIN None). The runtime
+only reads it and prints the whole frame once a second on USB as a `TH,`
+row beside the GT rows, so a day of it can be laid beside the webcam
+before anyone decides what the instinct should get.
+
 GROUND TRUTH ROWS. With TRUTH_ROWS on, the runtime also prints one raw
 row every TRUTH_EVERY_MS on USB serial, `GT,t_ms,mm,why,pir,height_mm,
 move,act_mg`, for the host's tools/ground_truth.py to stamp and lay beside
@@ -136,6 +143,7 @@ import network
 import uasyncio as asyncio
 import usocket as socket
 import ubinascii
+import gc
 import uos
 import struct
 import math
@@ -177,9 +185,9 @@ DISPLAY_MODE = "debug"  # "debug": link / height / range / act on the panel,
 HEARTBEAT_INTERVAL = 5
 RANGE_EVERY_MS = 200    # one ping every 200 ms (5 Hz) — presence is patient
 
-PIR_PIN = 1             # Grove Port A, the yellow wire: the PIR unit's one
-                        # signal (G2, the white wire, stays flat — seen on
-                        # the bench 2026-09-28). None: no PIR on this body
+PIR_PIN = None          # was 1 (Grove Port A, the yellow wire). Since
+                        # 2026-12-09 the Thermal2 has Port A: None here, so
+                        # Pir.ok() is False. Back to 1 if the PIR returns
 PIR_POLL_MS = 20        # the unit holds its output high for over a second,
                         # so this cannot miss a pulse
 
@@ -187,6 +195,14 @@ TRUTH_ROWS = True       # print one raw sensor row per TRUTH_EVERY_MS on USB
                         # serial for the host's tools/ground_truth.py. Costs
                         # one short print; nothing reads it if no host does
 TRUTH_EVERY_MS = 200
+
+THERMAL = True          # the M5 Thermal2 on Grove Port A, logged as TH rows
+                        # (needs TRUTH_ROWS). Not an instinct sense yet
+THERMAL_SCL = 1         # Port A, verified with test/CORES3/test_thermal
+THERMAL_SDA = 2         # 2026-12-09. SoftI2C: hardware I2C(1) is the M5
+                        # driver's, and I2C(0) is the runtime's internal bus
+THERMAL_RATE = 2        # reg 0x0B: 2 = 2 Hz per subpage = one full frame a
+                        # second, which is all the TH rows send
 
 ACT_ODR_HZ = 400        # the IMU's sample rate. imu_viz used 800; a key
                         # tap is a few ms long, so 400 still sees it, at
@@ -293,6 +309,68 @@ class _Pir:
 
 
 Pir = _Pir()
+
+# ── Grove Port A: the Thermal2 unit (logged, not sensed) ────────────────────
+# Its onboard MCU exposes the MLX90640 at 0x32 (protocol: test/STICKS3/
+# test_thermal). A full 768-byte read blocks ~24 ms on SoftI2C (measured
+# 2026-12-09), which inside the ultrasonic's echo window would cost the
+# ping — so the range pump calls thermal_poll() right AFTER its own read,
+# in the idle ~140 ms before the next ping. With no ultrasonic, a task of
+# its own polls instead.
+
+THERMAL_ADDR = 0x32
+_thermal = {"ok": False, "frame": None, "have": [False, False], "fresh": False,
+            "med": 0, "t_ms": 0, "errors": 0, "frames": 0,
+            "gc_n": 0, "gc_sum": 0, "gc_max": 0}
+_th_ctrl = bytearray(2)         # preallocated: the thermal path allocates as
+_th_med = bytearray(2)          # little as it can, and collects the rest
+_th_buf = bytearray(768)        # itself (thermal_emit) — see there
+if THERMAL:
+    try:
+        from machine import SoftI2C
+        _i2c_th = SoftI2C(scl=Pin(THERMAL_SCL), sda=Pin(THERMAL_SDA), freq=400000)
+        if THERMAL_ADDR in _i2c_th.scan():
+            _i2c_th.writeto_mem(THERMAL_ADDR, 0x0B, bytes([THERMAL_RATE]))
+            _i2c_th.writeto_mem(THERMAL_ADDR, 0x6E, b"\x00")      # arm data-ready
+            _thermal["frame"] = bytearray(1536)     # 768 x u16 LE, row-major
+            _thermal["ok"] = True
+            print("thermal: Thermal2 at 0x32 on Port A (scl=G{} sda=G{})".format(
+                THERMAL_SCL, THERMAL_SDA))
+        else:
+            print("thermal: no 0x32 on Port A")
+    except Exception as _e:
+        print("thermal: Port A setup failed ({})".format(_e))
+
+
+def thermal_poll():
+    """One look at the unit: if a subpage is ready, read it into the frame.
+    Blocking (~1 ms idle, ~25 ms with data); call it only between pings."""
+    th = _thermal
+    try:
+        _i2c_th.readfrom_mem_into(THERMAL_ADDR, 0x6E, _th_ctrl)
+        if not (_th_ctrl[0] & 0x01):
+            return
+        sub = _th_ctrl[1] & 1
+        _i2c_th.readfrom_mem_into(THERMAL_ADDR, 0x70, _th_med)
+        _i2c_th.readfrom_mem_into(THERMAL_ADDR, 0x80, _th_buf)
+        _i2c_th.writeto_mem(THERMAL_ADDR, 0x6E, b"\x00")
+    except Exception as e:
+        th["errors"] += 1
+        if th["errors"] % 50 == 1:
+            print("thermal: read error #{} ({})".format(th["errors"], e))
+        return
+    fr = th["frame"]
+    buf = _th_buf
+    for i in range(384):        # chessboard subpage -> its pixels, byte-wise
+        y = i >> 4
+        d = ((y << 5) + ((i & 15) << 1) + ((y & 1) != sub)) << 1
+        fr[d] = buf[i << 1]
+        fr[d + 1] = buf[(i << 1) + 1]
+    th["have"][sub] = True
+    th["med"] = _th_med[0] | (_th_med[1] << 8)
+    if sub == 1 and th["have"][0]:
+        th["fresh"] = True              # a full frame: both halves, newest last
+        th["t_ms"] = time.ticks_ms()
 
 # ── The internal bus: the BMI270 taken over, the touch controller read raw ──
 # scl=11 / sda=12 is the CoreS3's internal I2C: IMU at 0x69, the FT6336
@@ -583,6 +661,9 @@ async def range_pump():
             _desk.stop()
             send("LOG: stopped the desk at {:.0f} mm — someone came within {:.0f} mm".format(
                 _desk.height_mm() or 0, _range["mm"]))
+        if _thermal["ok"]:
+            thermal_poll()              # after the echo, never during it —
+            thermal_emit()              # the 3 KB print too (blocks for ms)
         await asyncio.sleep_ms(max(0, RANGE_EVERY_MS - time.ticks_diff(time.ticks_ms(), t0)))
 
 
@@ -607,6 +688,56 @@ async def pir_pump():
         _pir["high"] = h
         was = h
         await asyncio.sleep_ms(PIR_POLL_MS)
+
+
+# ── The thermal rows: the whole frame once a second, for the host ─────────
+# Printed from the range pump's idle gap like the read: printed from a task
+# of its own, the line landed between ping and echo often enough to lose
+# ~5% of pings to a late wake (2026-12-09, 15 of 300 a minute vs 0 before).
+# TH,t_ms,med_raw,<3072 hex chars> — 768 little-endian u16 raw pixels,
+# row-major 32x24 as the unit sees it (not flipped for the fixture);
+# degC = raw / 128 - 64. med_raw is the unit's own frame median. Read by
+# tools/ground_truth.py into thermal.csv. Without the ultrasonic (whose pump
+# otherwise drives thermal_poll), this task polls the unit itself.
+
+def thermal_emit():
+    """Print the frame if a new full one arrived. Blocking; between pings."""
+    th = _thermal
+    if not (th["fresh"] and TRUTH_ROWS):
+        return
+    th["fresh"] = False
+    th["frames"] += 1
+    print("TH,{},{},{}".format(th["t_ms"], th["med"],
+                               ubinascii.hexlify(th["frame"]).decode()))
+    # The ~7 KB that line just made is garbage; collect it NOW, in the gap
+    # after the echo, rather than let an automatic collection land between
+    # a ping and its read — which lost ~4% of pings to a late wake on
+    # 2026-12-09 until this was here. A long collection only delays the
+    # next ping; it cannot cost a reading.
+    t = time.ticks_us()
+    gc.collect()
+    t = time.ticks_diff(time.ticks_us(), t)
+    th["gc_n"] += 1
+    th["gc_sum"] += t
+    if t > th["gc_max"]:
+        th["gc_max"] = t
+    if th["gc_n"] >= 60:
+        print("thermal: {} frames, {} read errors; gc.collect {:.1f} ms avg, {:.1f} max".format(
+            th["frames"], th["errors"], th["gc_sum"] / th["gc_n"] / 1000, th["gc_max"] / 1000))
+        th["gc_n"] = th["gc_sum"] = th["gc_max"] = 0
+
+
+async def thermal_pump():
+    if not _thermal["ok"]:
+        return
+    if TRUTH_ROWS:
+        print("TH# t_ms,med_raw,frame_hex (768 x u16 LE, 32x24 row-major, C = raw/128-64)")
+    if _range["ok"]:
+        return                          # the range pump polls and prints
+    while True:
+        thermal_poll()
+        thermal_emit()
+        await asyncio.sleep_ms(100)
 
 
 # ── Ground-truth rows: the raw senses on USB serial, for the host ──────────
@@ -1089,11 +1220,13 @@ async def heartbeat():
                 stat_lbls[2].setText("desk {} {}".format(
                     _desk.kind(), "linked" if _desk.connected() else "NO LINK"))
                 mm = _range["mm"]
-                stat_lbls[3].setText("range {}  pir {}".format(
+                stat_lbls[3].setText("range {}  {}".format(
                     "absent" if not _range["ok"] else
                     "no echo" if mm == 0 else
                     "?" if mm is None else "{:.0f}mm".format(mm),
-                    "-" if not _pir["ok"] else ("HIGH" if _pir["high"] else "low")))
+                    ("pir " + ("HIGH" if _pir["high"] else "low")) if _pir["ok"] else
+                    ("th {:.1f}C x{}".format(_thermal["med"] / 128 - 64, _thermal["frames"])
+                     if _thermal["ok"] else "pir -")))
                 stat_lbls[4].setText("{}".format(
                     "{:02d}:{:02d}".format(*time.localtime()[3:5]) if _clock_set
                     else "up {}s".format(time.ticks_ms() // 1000)))
@@ -1162,13 +1295,14 @@ def _boot_line(reason, down_s=None):
     vbat, vbus = _VBAT0, _VBUS0
     h = _desk.height_mm()
     return ("BOOT: cause={} uptime={}s vbat={}mV vbus={}mV mode={} keepalive={} "
-            "iv={} desk={}:{}:{} range={} pir={} act={} wake={}".format(
+            "iv={} desk={}:{}:{} range={} pir={} thermal={} act={} wake={}".format(
                 _RESET_CAUSES.get(_rc, _rc), time.ticks_ms() // 1000, vbat, vbus,
                 "live", HEARTBEAT_INTERVAL, instinct_version,
                 _desk.kind(), "linked" if _desk.connected() else "unlinked",
                 "?" if h is None else "{:.0f}mm".format(h),
                 "ok" if _range["ok"] else "absent",
                 "G{}".format(PIR_PIN) if _pir["ok"] else "absent",
+                "ok" if _thermal["ok"] else "absent",
                 "{}hz".format(ACT_ODR_HZ) if _act["ok"] else "absent", reason)
             + ("" if down_s is None else " down={}s".format(down_s))
             + clock)
@@ -1245,6 +1379,7 @@ async def main():
     # Senses and the desk link run regardless of WiFi/spine state.
     asyncio.create_task(range_pump())
     asyncio.create_task(pir_pump())
+    asyncio.create_task(thermal_pump())
     asyncio.create_task(act_pump())
     asyncio.create_task(_desk.task())
     asyncio.create_task(truth_pump())
