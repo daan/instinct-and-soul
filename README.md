@@ -45,14 +45,14 @@ Start with the [installation guide](docs/INSTALL.md) for detailed instructions.
 Each runnable thing is a **creature**: a folder under `creatures/` that bundles a body (MicroPython runtime + hardware description) with a character (desire + initial personality + initial instinct code). On this branch (see [docs/PAPER2.md](docs/PAPER2.md)):
 
 - `creatures/pebble/` — M5StickS3 + Unit-Synth, "you crave being handled" + a temperament; one shared body, one condition per character
-- the wrist creature (StickS3 + haptic + Polar H10) — planned
+- `creatures/desk/` — M5Stack CoreS3 on an IKEA Idasen sit-stand desk: range, surface vibration, a thermal camera, and the desk itself as actuator
 
-Earlier creatures (touchy-pebble, sticks3, tilt, kata_master, robots, the sim series) are under git tag `menagerie-2026-09`: `git checkout menagerie-2026-09 -- creatures/<name>`.
+Earlier creatures (touchy-pebble, sticks3, tilt, kata_master, robots, the sim series) are under git tag `menagerie-2026-09`; the wrist bring-up and the pebble conditions that were never played are under tag `week-2026-12-09`: `git checkout menagerie-2026-09 -- creatures/<name>`.
 
 To run one, point the spine at it:
 
 ```
-spine creatures/pebble/gentle_grumpy
+spine creatures/pebble/playful_first --llm opus
 
 ```
 

@@ -12,7 +12,8 @@ were moved to `archive/` (also gitignored), not deleted.
 
 StickS3 + Unit-Synth on a table. *You crave being handled* + a bare trait,
 no explanation. One body, one seed; conditions differ only in `character.md`:
-`gentle_grumpy`, `gentle_loving`, `held_level` (next: `likes_rocked`).
+`held_level`, `playful`, `playful_level`, the `secret` game, and their
+`_trace` / `_events` / `_first` variants (creatures/pebble/README.md).
 
 Sensing in three layers: raw IMU + judgment-free mechanisms (Madgwick,
 Tremor, ...) for the soul; a fixed episode frame (tremor-based rest) for the
@@ -24,7 +25,14 @@ summons once per episode, for now, to watch a character get implemented over
 iterations. The premise (the creature decides via reflect()) returns by
 deleting that line. See creatures/pebble/README.md.
 
-## Creature 2 — the wrist  (planned)
+## Creature 2 — the desk  (`creatures/desk/`, sensing and logging on hardware)
+
+M5Stack CoreS3 on an IKEA Idasen sit-stand desk: ultrasound range, surface
+vibration (typing), a thermal camera, and the desk itself over BLE as the
+actuator. Conditions 1 and 2 and a logging creature; ground-truth tools
+beside it. See creatures/desk/README.md.
+
+## Outlook — the wrist  (not on this branch; bring-up in tag `week-2026-12-09`)
 
 Body: StickS3 on the wrist + Pimoroni Haptic Buzz (DRV2605L, I2C 0x5A) on the
 Grove port + Polar H10 chest strap over BLE.

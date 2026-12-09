@@ -22,13 +22,29 @@ kata_master and tilt. All of those live under tag `menagerie-2026-09`.
       creature.toml       device + reflect = "per_episode"
       tune.py, recipes.py bring-up + `restcheck`
       smoke_pebble.py     frame + seed on CPython, scripted life
-    gentle_grumpy/        You crave being handled. You are gentle and grumpy.
-    gentle_loving/        You crave being handled. You are gentle and loving.
     held_level/           You crave being handled. You like to be held level,
                           not upside down.
+    playful/              You crave being handled. You are playful.
+    playful_level/        both traits together
+    secret/               the secret game: a hidden way of being held, found
+                          by following ticks that speed up when warmer
+    secret_trace/         secret + a TRACE of every hold and a picture of
+                          the person in the experience file
+    held_level_trace/     held_level + the trace (2-second steps), marks
+                          for its own acts, first call after 120 s
+    playful_trace/        playful, otherwise identical to held_level_trace
+    playful_events/       playful + an EVENT trace: a new entry whenever
+                          the movement changes, with durations, turning
+                          direction and lean; the soul may sharpen it
+    playful_first/        playful_events + "play comes first", no
+                          withholding of known sounds, fast knocks counted
+
+A real file in a condition folder is a visible divergence from `_shared/`
+(or from the condition it links to). Which sessions were played on which
+condition is listed in docs/SESSIONS.md.
 
 Each condition is a `character.md` plus symlinks into `_shared/`. The
-characters come without explanation: what *grumpy* or *held level* turns
+characters come without explanation: what *playful* or *held level* turns
 into is left to the soul and to how you handle it, over the iterations.
 
 "Handled", not "touched": the IMU feels being moved, tilted, knocked, and the
@@ -83,10 +99,10 @@ motion (smoke: a 40 s hold reads 41 s, a 3 s bump 5 s).
 
 ## Running
 
-    flash creatures/pebble/gentle_grumpy --wifi <profile>   # any condition: same body
-    tune  creatures/pebble/gentle_grumpy                     # bring-up
-    spine creatures/pebble/gentle_grumpy                     # first session
-    spine creatures/pebble/gentle_grumpy --resume            # later sessions: inherit
+    flash creatures/pebble/playful_first --wifi <profile>   # any condition: same body
+    tune  creatures/pebble/playful_first                     # bring-up
+    spine creatures/pebble/playful_first                     # first session
+    spine creatures/pebble/playful_first --resume            # later sessions: inherit
                                                              # experience + instinct
 
 Each condition is one lineage: `--resume` picks up that condition's last
