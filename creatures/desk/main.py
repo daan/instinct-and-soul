@@ -42,7 +42,10 @@ Runtime provides to instinct code:
   Act              .peak_mg() / .rms_mg() / .floor_mg() / .rate_hz()
                    / .age_ms() / .ok()
   Range            .mm() / .age_ms() / .ok()
+  Thermal          .warm_px() / .max_excess_c() / .centre() / .room_c()
+                   / .delta() / .set_delta(c) / .age_ms() / .ok()
   Pir              .high() / .seen() / .last_s() / .per_min() / .ok()
+                   (no PIR on this body since 2026-12-09: ok() is False)
   Desk             .height_mm() / .speed_mms() / .moving() / .commanded()
                    / .target_mm() / .connected() / .kind() / .age_ms()
                    / .move_to(mm) / .stop() / .result()
@@ -59,15 +62,18 @@ Runtime provides to instinct code:
 
   NOT the display either (no Widgets since 2026-09-30): the screen is the
   runtime's — its rotation, its status panel, when it is lit. The
-  instinct's senses are the surface, the beam and the PIR; its voice is
-  the height of the desk.
+  instinct's senses are the surface, the beam and the warmth in front;
+  its voice is the height of the desk.
 
-THERMAL (logging only, 2026-12-09). An M5 Thermal2 (MLX90640, 32x24) took
-the PIR's place on Grove Port A. It is NOT a sense yet: the instinct cannot
-see it (Pir stays, and reports ok() False with PIR_PIN None). The runtime
-only reads it and prints the whole frame once a second on USB as a `TH,`
-row beside the GT rows, so a day of it can be laid beside the webcam
-before anyone decides what the instinct should get.
+THERMAL. An M5 Thermal2 (MLX90640, 32x24) took the PIR's place on Grove
+Port A on 2026-12-09 (Pir stays in the API and reports ok() False with
+PIR_PIN None). The instinct gets NUMBERS about the warmth in front, never
+the image and never a verdict: how many pixels stand more than delta above
+the room, how far the hottest one does, and where the warm ones lie. What
+counts as "someone there" is the seed's (the first day's data put a person
+at 34+ pixels above 2.5 C and an empty desk at 21 or fewer: tools/
+thermal_eval.py). The runtime also prints the whole frame once a second on
+USB as a `TH,` row beside the GT rows, for the host's tools.
 
 GROUND TRUTH ROWS. With TRUTH_ROWS on, the runtime also prints one raw
 row every TRUTH_EVERY_MS on USB serial, `GT,t_ms,mm,why,pir,height_mm,
@@ -321,7 +327,9 @@ Pir = _Pir()
 THERMAL_ADDR = 0x32
 _thermal = {"ok": False, "frame": None, "have": [False, False], "fresh": False,
             "med": 0, "t_ms": 0, "errors": 0, "frames": 0,
-            "gc_n": 0, "gc_sum": 0, "gc_max": 0}
+            "gc_n": 0, "gc_sum": 0, "gc_max": 0,
+            # the percept, recomputed once per full frame (thermal_percept)
+            "delta": 2.5, "warm": 0, "max_ex": 0.0, "cx": None, "cy": None}
 _th_ctrl = bytearray(2)         # preallocated: the thermal path allocates as
 _th_med = bytearray(2)          # little as it can, and collects the rest
 _th_buf = bytearray(768)        # itself (thermal_emit) — see there
@@ -371,6 +379,78 @@ def thermal_poll():
     if sub == 1 and th["have"][0]:
         th["fresh"] = True              # a full frame: both halves, newest last
         th["t_ms"] = time.ticks_ms()
+        thermal_percept()
+
+
+def thermal_percept():
+    """Reduce the full frame to the instinct's numbers. ~768 steps of
+    Python, once a second, in the same gap as the read."""
+    th = _thermal
+    fr = th["frame"]
+    med = th["med"]
+    thr = med + int(th["delta"] * 128)
+    hi = 0
+    n = sx = sy = 0
+    for i in range(768):
+        v = fr[i << 1] | (fr[(i << 1) + 1] << 8)
+        if v > hi:
+            hi = v
+        if v > thr:
+            n += 1
+            sx += i & 31
+            sy += i >> 5
+    th["warm"] = n
+    th["max_ex"] = (hi - med) / 128
+    if n:
+        th["cx"] = sx / n
+        th["cy"] = sy / n
+    else:
+        th["cx"] = th["cy"] = None
+
+
+class _Thermal:
+    """The warmth in front of the desk: the Thermal2's 32x24 image, reduced
+    once a second to a few numbers. A warm thing is not a person — a mug, a
+    laptop, a screen and sunlight are warm too; deciding is yours."""
+
+    def warm_px(self):
+        """Pixels (of 768) more than delta() C above the room. None without
+        the sensor or before the first full frame."""
+        return _thermal["warm"] if _thermal["ok"] and _thermal["t_ms"] else None
+
+    def max_excess_c(self):
+        """How far the hottest pixel stands above the room, in C."""
+        return _thermal["max_ex"] if _thermal["ok"] and _thermal["t_ms"] else None
+
+    def centre(self):
+        """(x, y) mean position of the warm pixels, x 0..31, y 0..23 as the
+        unit sees them (the box hangs upside down in its fixture: the unit's
+        top is the room's bottom). None when no pixel is warm."""
+        if _thermal["cx"] is None:
+            return None
+        return (_thermal["cx"], _thermal["cy"])
+
+    def room_c(self):
+        """The room: the frame's median temperature, C."""
+        return _thermal["med"] / 128 - 64 if _thermal["ok"] and _thermal["t_ms"] else None
+
+    def delta(self):
+        return _thermal["delta"]
+
+    def set_delta(self, c):
+        """The margin above the room that makes a pixel warm (default 2.5 C).
+        Takes effect from the next frame."""
+        _thermal["delta"] = float(c)
+
+    def age_ms(self):
+        """How stale the numbers are; a new frame comes once a second."""
+        return time.ticks_diff(time.ticks_ms(), _thermal["t_ms"]) if _thermal["t_ms"] else None
+
+    def ok(self):
+        return _thermal["ok"]
+
+
+Thermal = _Thermal()
 
 # ── The internal bus: the BMI270 taken over, the touch controller read raw ──
 # scl=11 / sda=12 is the CoreS3's internal I2C: IMU at 0x69, the FT6336
@@ -759,8 +839,10 @@ def thermal_emit():
     if t > th["gc_max"]:
         th["gc_max"] = t
     if th["gc_n"] >= 60:
-        print("thermal: {} frames, {} read errors; gc.collect {:.1f} ms avg, {:.1f} max".format(
-            th["frames"], th["errors"], th["gc_sum"] / th["gc_n"] / 1000, th["gc_max"] / 1000))
+        print("thermal: {} frames, {} read errors; gc.collect {:.1f} ms avg, {:.1f} max; "
+              "now warm {} px (>{} C) max +{:.1f} C room {:.1f} C".format(
+                  th["frames"], th["errors"], th["gc_sum"] / th["gc_n"] / 1000, th["gc_max"] / 1000,
+                  th["warm"], th["delta"], th["max_ex"], th["med"] / 128 - 64))
         th["gc_n"] = th["gc_sum"] = th["gc_max"] = 0
 
 
@@ -1145,6 +1227,7 @@ INSTINCT_ENV = {
     "mem": MEM,
     "Act": Act,
     "Range": Range,
+    "Thermal": Thermal,
     "Pir": Pir,
     "Desk": Desk,
     "Touch": Touch,
@@ -1254,7 +1337,7 @@ def _draw_stats():
             "no echo" if mm == 0 else
             "?" if mm is None else "{:.0f}mm".format(mm),
             ("pir " + ("HIGH" if _pir["high"] else "low")) if _pir["ok"] else
-            ("th {:.1f}C x{}".format(_thermal["med"] / 128 - 64, _thermal["frames"])
+            ("warm {}px".format(_thermal["warm"])
              if _thermal["ok"] else "pir -")),
         "{}".format("{:02d}:{:02d}".format(*time.localtime()[3:5]) if _clock_set
                     else "up {}s".format(time.ticks_ms() // 1000)),
