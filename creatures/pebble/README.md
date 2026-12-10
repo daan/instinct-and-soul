@@ -39,6 +39,10 @@ kata_master and tilt. All of those live under tag `menagerie-2026-09`.
     playful_first/        playful_events + "play comes first", no
                           withholding of known sounds, fast knocks counted
 
+    playful_cold/         playful with a BARE start: an 8-line seed that only
+                          reads the IMU, an empty experience, and an
+                          embodiment text without the two logging habits
+
 A real file in a condition folder is a visible divergence from `_shared/`
 (or from the condition it links to). Which sessions were played on which
 condition is listed in docs/SESSIONS.md.

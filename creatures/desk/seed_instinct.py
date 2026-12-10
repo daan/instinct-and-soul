@@ -52,7 +52,9 @@ async def run():
                              # which from inside a reflex
     MAX_MOVES_PER_DAY = 4    # a desk that moves every hour is furniture
                              # with a fault
-    DAY_CLOSE_HOUR = 22      # the one reflection I ask for on a schedule
+    DAY_CLOSE_HOUR = 22      # the reflection I ask for when the day is over
+    MIDDAY_HOUR = 12         # ...and one at midday, on the morning so far
+                             # (None: no midday reflection)
     ROLLUP_EVERY_S = 3600.0
     SAMPLE_EVERY_S = 900.0   # a plain state line this often WHILE PRESENT
     DESK_STEP_MM = 8.0       # a height change smaller than this is noise
@@ -76,6 +78,31 @@ async def run():
 
     def mins(s):
         return "{:.0f}m".format(s / 60.0)
+
+    def day_text(head):
+        # the day so far in one line; `head` says which part of it this is
+        led = mem["day"]
+        p = mem["pending"]
+        return (
+            "{}: present {} over {} visit(s), first {}, "
+            "last left {} | sat {} (longest {}), stood {} (longest "
+            "{}), active {} | my moves {}: kept {}, undone {}, cut "
+            "short {} | their moves {}, stood up on their own {} | "
+            "taps {} | heights learned: sit {} ({} holds), stand {} "
+            "({} holds){}".format(
+                head, mins(led["present"]), led["visits"],
+                led["first_arrival"], led["last_leave"],
+                mins(led["sit"]), mins(led["longest_sit"]),
+                mins(led["stand"]), mins(led["longest_stand"]),
+                mins(led["active"]), led["my_moves"], led["kept"],
+                led["reversed"], led["interrupted"],
+                led["their_moves"], led["self_stands"], led["taps"],
+                cm(mem["sit_h"].mean()) if mem["sit_h"].buf else "?",
+                len(mem["sit_h"].buf),
+                cm(mem["stand_h"].mean()) if mem["stand_h"].buf else "?",
+                len(mem["stand_h"].buf),
+                " | an invitation of mine is still waiting at {}".format(
+                    cm(p["to"])) if p is not None else ""))
 
     def mono():
         # A monotonic seconds counter that survives my rewrites and never
@@ -416,31 +443,23 @@ async def run():
             today = "{:04d}-{:02d}-{:02d}".format(t[0], t[1], t[2])
             if led["date"] != today:
                 led["date"], led["closed"] = today, False
+                led["midday"] = False
+            if (MIDDAY_HOUR is not None and MIDDAY_HOUR <= t[3] < DAY_CLOSE_HOUR
+                    and not led.get("midday") and not led["closed"]):
+                led["midday"] = True       # once a day; the ledger runs on
+                if led["visits"] or led["my_moves"] or led["their_moves"]:
+                    summary = day_text("morning of {}".format(led["date"]))
+                    note(summary)
+                    reflect("midday (day {} of my life here). {} What has "
+                            "this morning shown me about this person, and is "
+                            "there something I would do differently this "
+                            "afternoon?".format(mem["days"] + 1, summary))
             if t[3] >= DAY_CLOSE_HOUR and not led["closed"]:
                 led["closed"] = True
                 mem["days"] += 1
                 p = mem["pending"]
                 if led["visits"] or led["my_moves"] or led["their_moves"]:
-                    summary = (
-                        "day {} closed: present {} over {} visit(s), first {}, "
-                        "last left {} | sat {} (longest {}), stood {} (longest "
-                        "{}), active {} | my moves {}: kept {}, undone {}, cut "
-                        "short {} | their moves {}, stood up on their own {} | "
-                        "taps {} | heights learned: sit {} ({} holds), stand {} "
-                        "({} holds){}".format(
-                            led["date"], mins(led["present"]), led["visits"],
-                            led["first_arrival"], led["last_leave"],
-                            mins(led["sit"]), mins(led["longest_sit"]),
-                            mins(led["stand"]), mins(led["longest_stand"]),
-                            mins(led["active"]), led["my_moves"], led["kept"],
-                            led["reversed"], led["interrupted"],
-                            led["their_moves"], led["self_stands"], led["taps"],
-                            cm(mem["sit_h"].mean()) if mem["sit_h"].buf else "?",
-                            len(mem["sit_h"].buf),
-                            cm(mem["stand_h"].mean()) if mem["stand_h"].buf else "?",
-                            len(mem["stand_h"].buf),
-                            " | an invitation of mine is still waiting at {}".format(
-                                cm(p["to"])) if p is not None else ""))
+                    summary = day_text("day {} closed".format(led["date"]))
                     note(summary)
                     reflect("day closed (day {} of my life here). {} Did the "
                             "day have a rhythm in it, did my moving help or "
