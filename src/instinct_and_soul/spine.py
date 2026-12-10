@@ -31,6 +31,10 @@ EPISODE_END = re.compile(r"EPISODE: #(\d+) ends")
 # at once is feedback, and a run of bumps would otherwise never be thought about
 EPISODE_BUMP = re.compile(r"EPISODE: a bump\b")
 EPISODE_GRACE_S = 2.0
+# per_daypart: the body's day frame (creatures/desk/main.py) says when a part
+# of the day has come — "DAY: lunch ..." / "DAY: evening ..." — and the
+# spine summons once for each
+DAYPART = re.compile(r"DAY: (\w+)\b")
 
 def fmt_tokens(n):
     if n >= 1000:
@@ -115,8 +119,12 @@ class SpineApp(App):
         #       end of every episode (the body's "EPISODE: #n ends" line);
         #       the instinct's own reflect() requests are journalled but do
         #       not summon. For series that need one version per episode.
+        #   reflect = "per_daypart"  the spine summons the soul once per
+        #       part of the day the body announces ("DAY: lunch ...",
+        #       "DAY: evening ..."); reflect() is journalled, not summoning.
         #   (absent)  the creature decides: reflect() is the only summons.
         self.per_episode = creature.config.get("reflect") == "per_episode"
+        self.per_daypart = creature.config.get("reflect") == "per_daypart"
 
         self.loop = ReflectionLoop(
             creature, llm,
@@ -458,13 +466,26 @@ class SpineApp(App):
     def _journal_line(self, text, stamp="", schedule=True):
         """One body line: the record (STAT:), the journal, and the triggers.
         Journal traffic alone never reflects — the creature asks with
-        reflect(), or, per_episode, the end of an episode summons."""
+        reflect(), or, per_episode, the end of an episode summons, or,
+        per_daypart, the body's DAY: line does."""
         if text.startswith("STAT:"):
             self.loop.add_stat(text[5:].strip())
             self.log_msg("{}{}".format(stamp, text), style="dim")
             return
         self.loop.add_message(text)
-        if self.per_episode:
+        if self.per_daypart:
+            m = DAYPART.match(text)
+            if m:
+                self.log_msg("{}{}".format(stamp, text), style="bold yellow")
+                if schedule:
+                    self.run_worker(self._episode_reflect(
+                        "the day frame: {}".format(text[4:].strip())), exclusive=False)
+                return
+            if text.startswith(REFLECT_PREFIX):
+                self.log_msg("{}{}  (journalled — this creature reflects "
+                             "at lunch and in the evening)".format(stamp, text), style="yellow")
+                return
+        elif self.per_episode:
             m = EPISODE_END.match(text)
             if m or EPISODE_BUMP.match(text):
                 self.log_msg("{}{}".format(stamp, text), style="bold yellow")

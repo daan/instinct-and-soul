@@ -228,6 +228,23 @@ PIR_PIN = None          # was 1 (Grove Port A, the yellow wire). Since
 PIR_POLL_MS = 20        # the unit holds its output high for over a second,
                         # so this cannot miss a pulse
 
+# ── The day frame (the experiment's, not the soul's) ──────────────────────
+# The runtime decides when a part of the day has come and says so in the
+# journal — "DAY: lunch ..." / "DAY: evening ..." — and a creature with
+# reflect = "per_daypart" is summoned by the spine on exactly those lines.
+# Fixed here so that every condition and every rewrite thinks at the same
+# moments. Its own presence sense, apart from the instinct's: warmth.
+DAY_FRAME = True
+FRAME_WARM_PX = 25          # present: at least this many pixels > 2.5 C above
+FRAME_HOLD_S = 3            # the room, for this long (and absent likewise):
+                            # 99.5% / 0.2% on 2026-12-09 (tools/thermal_eval.py)
+DAYPART_AWAY_S = 20 * 60    # a part of the day = an absence this long...
+LUNCH_FROM = (11, 30)       # ...that BEGAN in this window: lunch
+LUNCH_TO = (14, 0)
+EVENING_FROM = (17, 0)      # ...that began after this: the evening
+EVENING_LATEST = (20, 0)    # no evening yet by now, and they are away
+                            # DAYPART_AWAY_S: it is the evening anyway
+
 TRUTH_ROWS = True       # print one raw sensor row per TRUTH_EVERY_MS on USB
                         # serial for the host's tools/ground_truth.py. Costs
                         # one short print; nothing reads it if no host does
@@ -886,6 +903,63 @@ async def pir_pump():
         await asyncio.sleep_ms(PIR_POLL_MS)
 
 
+# ── The day frame: lunch and evening, announced in the journal ────────────
+
+_day = {"present": None, "since": None, "cand": None, "cand_t": 0,
+        "left_wall": None, "yday": None, "lunch": False, "evening": False}
+
+
+def _hm(t):
+    return t[3] * 60 + t[4]
+
+
+async def day_pump():
+    if not DAY_FRAME:
+        return
+    d = _day
+    while True:
+        await asyncio.sleep_ms(1000)
+        if not _clock_set:
+            continue                    # no wall clock yet: no parts of a day
+        now = time.ticks_ms()
+        lt = time.localtime()
+        if lt[7] != d["yday"]:
+            d["yday"] = lt[7]
+            d["lunch"] = d["evening"] = False
+        if _thermal["ok"] and _thermal["t_ms"]:
+            here = _thermal["warm"] >= FRAME_WARM_PX
+        elif _range["ok"]:
+            here = _someone_near()      # no camera: the beam, generously
+        else:
+            continue
+        if d["present"] is None:
+            d["present"] = here
+            d["left_wall"] = None if here else time.time()
+            continue
+        if here != d["present"]:
+            if d["cand"] != here:
+                d["cand"], d["cand_t"] = here, now
+            elif time.ticks_diff(now, d["cand_t"]) >= FRAME_HOLD_S * 1000:
+                d["present"], d["cand"] = here, None
+                d["left_wall"] = None if here else time.time() - FRAME_HOLD_S
+        else:
+            d["cand"] = None
+        if d["present"] or d["left_wall"] is None:
+            continue
+        away = time.time() - d["left_wall"]
+        if away < DAYPART_AWAY_S:
+            continue
+        left = time.localtime(int(d["left_wall"]))
+        what = None
+        if not d["lunch"] and _hm(LUNCH_FROM) <= _hm(left) < _hm(LUNCH_TO):
+            what = d["lunch"] = "lunch"
+        elif not d["evening"] and (_hm(left) >= _hm(EVENING_FROM) or _hm(lt) >= _hm(EVENING_LATEST)):
+            what = d["evening"] = "evening"
+        if what:
+            send("DAY: {} — they left at {:02d}:{:02d} and have been away {:.0f} min".format(
+                what, left[3], left[4], away / 60))
+
+
 # ── The thermal rows: the whole frame once a second, for the host ─────────
 # Printed from the range pump's idle gap like the read: printed from a task
 # of its own, the line landed between ping and echo often enough to lose
@@ -1257,7 +1331,7 @@ JOURNAL = []            # (t_ms, line) — UNSYNCED lines only
 JOURNAL_MAX = 400
 
 _MARKERS = ("LOG:", "REFLECTION:", "CRASH:", "UPDATE:", "NO UPDATE:",
-            "FAILED REFLECTION:", "OPERATOR:", "BOOT:", "MEM:", "IV:")
+            "FAILED REFLECTION:", "OPERATOR:", "BOOT:", "MEM:", "IV:", "DAY:", "STAT:")
 
 
 def _typed(msg):
@@ -1634,6 +1708,7 @@ async def main():
     asyncio.create_task(act_pump())
     asyncio.create_task(_desk.task())
     asyncio.create_task(truth_pump())
+    asyncio.create_task(day_pump())
     while True:
         try:
             await ws_listener()
