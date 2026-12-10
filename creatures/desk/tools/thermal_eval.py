@@ -130,7 +130,13 @@ def largest_blob(m):
 def load(day):
     lab = list(csv.DictReader(open(os.path.join(day, "labels.csv"))))
     th = list(csv.DictReader(open(os.path.join(day, "thermal.csv"))))
-    sen = list(csv.DictReader(open(os.path.join(day, "sense.csv"))))
+    # a header change moves the older rows aside as sense.csv.N.old
+    import glob
+    sen = []
+    for path in sorted(glob.glob(os.path.join(day, "sense.csv.*.old"))) + [os.path.join(day, "sense.csv")]:
+        if os.path.exists(path):
+            sen += list(csv.DictReader(open(path)))
+    sen.sort(key=lambda r: float(r["host_t"]))
     if not th:
         sys.exit("no thermal rows in " + day)
     lt = np.array([float(r["host_t"]) for r in lab])

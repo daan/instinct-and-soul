@@ -19,8 +19,10 @@ Senses:
 The desk:
     desk                         height / speed / link / whose move —
                                  press the paddle and watch
-    goto <cm>                    drive the desk (the body rule applies:
-                                 refused with someone within a metre)
+    goto <cm>                    drive the desk (the body's rules apply:
+                                 refused while busy or outside the limits)
+    busy                         the body's busy verdict, live: type, stop,
+                                 watch it go quiet after ~5 s
     stop                         halt
     hand <cm>                    the PRETEND paddle: moves the VIRTUAL
                                  desk as a hand would, without touching
@@ -132,8 +134,13 @@ class DeskTuner(TuneAppBase):
                     return
                 mm = num(1, 72.0) * 10.0
                 code = format_recipe(RECIPES["goto"], mm=mm)
-                self.log_msg("desk -> {:.0f} mm (refused if someone is within 1 m)"
+                self.log_msg("desk -> {:.0f} mm (refused while busy or outside the limits)"
                              .format(mm), style="cyan")
+
+            elif cmd == "busy":
+                code = format_recipe(RECIPES["busy"])
+                self.log_msg("the body's busy verdict — type, stop, watch it go quiet",
+                             style="cyan")
 
             elif cmd == "stop":
                 code = format_recipe(RECIPES["stop"])

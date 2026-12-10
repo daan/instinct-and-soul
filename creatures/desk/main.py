@@ -25,11 +25,19 @@ IV/TIME handshake, mem), not the batch one. Three senses and one actuator:
   Desk          the Linak DPG over BLE (lib/desk.py on lib/idasen.py) — or
                 a VIRTUAL desk of the same shape until DESK_KIND is "ble"
 
-THE ONE BODY RULE: MOVE_WHILE_PRESENT. A desk rising into a lap is the one
-thing this creature must never be able to do by accident, so move_to() is
-refused while Range reads someone within SAFE_MM, and a move in progress is
-stopped the moment someone appears. It is a policy constant, not a law: flip
-it for the "nudge" experiments the experience file sketches — knowingly.
+THE BODY RULES, which no instinct can rewrite (move_to() checks them, and
+says why it refused through Desk.refusal() and a LOG line):
+  NEVER WHILE BUSY (MOVE_WHILE_BUSY False): no move starts while the
+    surface is busy — typing, mousing — or within BUSY_QUIET_S after it
+    went quiet. The person's hard rule (NEXT.md, 2026-12-09). It guards
+    the START only: the desk's own motor shakes the surface far harder
+    than typing does, so a move in progress cannot be judged by it. The
+    paddle stops any move.
+  HEIGHT LIMITS: no target outside HEIGHT_MIN_MM..HEIGHT_MAX_MM.
+  MOVE_WHILE_PRESENT: lifted (True) since 2026-12-10 — the desk may move
+    while someone is there, if they are not busy. False brings back the
+    old rule: refused while Range reads someone within SAFE_MM, and a
+    move in progress stopped the moment someone appears.
 
 THEIR HAND is not a separate sensor: the desk reports its height whether we
 moved it or they did, and Desk.commanded() is the bit that tells the two
@@ -48,7 +56,7 @@ Runtime provides to instinct code:
                    (no PIR on this body since 2026-12-09: ok() is False)
   Desk             .height_mm() / .speed_mms() / .moving() / .commanded()
                    / .target_mm() / .connected() / .kind() / .age_ms()
-                   / .move_to(mm) / .stop() / .result()
+                   / .move_to(mm) / .refusal() / .busy() / .stop() / .result()
   Touch            .pressed() / .last_s()
   mem              one dict that survives a rewrite and dies with the power
   IV               this instinct's version
@@ -175,14 +183,37 @@ DESK_START_MM = 720     # where the virtual desk begins
 # button on its control box until the LED blinks; the bond is then kept in
 # /flash/ble_secrets.json and survives reflashing main.py.
 
-MOVE_WHILE_PRESENT = False   # THE BODY RULE. False: move_to() is refused
-                             # while Range reads someone nearer than SAFE_MM,
-                             # and a move in progress stops when someone
-                             # appears. True: the instinct decides — for
-                             # nudge experiments, with a person who knows.
+MOVE_WHILE_PRESENT = True    # LIFTED 2026-12-10 (the person's choice): the
+                             # desk may move with someone there, as long as
+                             # they are not busy (below). False: move_to()
+                             # is refused while Range reads someone nearer
+                             # than SAFE_MM, and a move in progress stops
+                             # when someone appears.
 SAFE_MM = 1000               # "someone is at the desk" for the rule above —
                              # deliberately generous; the instinct's own
                              # PRESENT judgment is its own, and tighter
+
+MOVE_WHILE_BUSY = False      # THE HARD RULE: no move STARTS while the surface
+                             # is busy (typing, mousing) or within
+                             # BUSY_QUIET_S of it. Not the soul's to change
+BUSY_HP_SHIFT = 3            # the busy sense hears the surface through its
+                             # OWN high-pass, 2**3 samples = 20 ms (~8 Hz):
+                             # key clicks are sharp and pass; a lean or a
+                             # shift of weight is slow and mostly does not.
+                             # (Act's band, 2**7 = 0.3 s, heard leaning as
+                             # busy: 2026-12-10, "very sensitive")
+BUSY_MG = 8.0                # busy: that band's peak, smoothed over
+BUSY_LOW_MG = 7.0            # BUSY_TAU_S, above this; quiet again below the
+BUSY_TAU_S = 3.0             # lower edge. MEASURED 2026-12-10 against this
+                             # machine's keyboard (tools/ground_truth.py
+                             # input.csv, one hour): 3 s smoothing + 5 s quiet
+                             # at 8/7 refuses 97% of typing time and 34% of
+                             # the pauses (10 s + 10 s: 98% and 61%). Mousing
+                             # barely moves the surface: not seen as busy
+BUSY_QUIET_S = 5.0           # ...and quiet this long before a move may start
+
+HEIGHT_MIN_MM = 740          # no target outside these. Their heights in the
+HEIGHT_MAX_MM = 1130         # new office: sit 758-776, stand 1111 (12-09/10)
 
 DISPLAY_MODE = "debug"  # "debug": link / height / range / act on the panel,
                         # refreshed once a second — a desk has a screen and
@@ -467,6 +498,9 @@ Thermal = _Thermal()
 i2c_int = None
 _act = {"ok": False, "peak": 0.0, "rms": 0.0, "floor": None, "rate": 0,
         "t_ms": 0, "errors": 0}
+# the body's own busy sense, for the hard rule — kept apart from whatever the
+# instinct calls "working", which is the soul's to tune
+_busy = {"ema": 0.0, "busy": False, "quiet_since": None, "peak": 0.0}
 try:
     i2c_int = I2C(0, scl=Pin(11), sda=Pin(12), freq=400000)
     print("act: BMI270 taken over:", bmi270.setup(i2c_int, ACT_ODR_HZ),
@@ -575,6 +609,20 @@ def _someone_near():
     return _range["ok"] and mm is not None and 0 < mm < SAFE_MM
 
 
+def _too_busy():
+    """The hard rule's test: busy now, or not yet quiet for BUSY_QUIET_S.
+    Without the IMU there is no way to know: refuse."""
+    if not _act["ok"]:
+        return True
+    if _busy["busy"]:
+        return True
+    q = _busy["quiet_since"]
+    return q is not None and time.ticks_diff(time.ticks_ms(), q) < BUSY_QUIET_S * 1000
+
+
+_refusal = [None]
+
+
 class _Desk:
     """The instinct's handle on the desk: everything idasen offers to read,
     plus move_to()/stop() filtered through the body rule."""
@@ -605,14 +653,45 @@ class _Desk:
 
     def move_to(self, mm):
         """Begin travelling to mm. Returns True if the move was accepted,
-        False if the desk is not connected — or, with MOVE_WHILE_PRESENT
-        False, if someone is at the desk right now (the refusal is also
-        journalled, so a refused move is never silent)."""
-        if not MOVE_WHILE_PRESENT and _someone_near():
+        False if the body refused it — say why with refusal() — or the desk
+        is not connected. Every refusal by a body rule is also journalled,
+        so a refused move is never silent."""
+        why = None
+        if not (HEIGHT_MIN_MM <= mm <= HEIGHT_MAX_MM):
+            why = "limit"
+            send("LOG: refused to move the desk to {:.0f} mm — outside {}..{} mm".format(
+                mm, HEIGHT_MIN_MM, HEIGHT_MAX_MM))
+        elif not MOVE_WHILE_BUSY and _too_busy():
+            why = "busy"
+            send("LOG: refused to move the desk — the surface is busy "
+                 "({:.1f} mg smoothed; a move waits for {:.0f} s of quiet)".format(
+                     _busy["ema"], BUSY_QUIET_S))
+        elif not MOVE_WHILE_PRESENT and _someone_near():
+            why = "present"
             send("LOG: refused to move the desk — someone is {:.0f} mm away".format(
                 _range["mm"]))
-            return False
-        return _desk.move_to(mm)
+        if why is None and not _desk.move_to(mm):
+            why = "link"
+        _refusal[0] = why
+        return why is None
+
+    def refusal(self):
+        """Why the last move_to() returned False: "busy" (the hard rule:
+        they are typing or were within BUSY_QUIET_S), "limit" (target
+        outside the body's height range), "present" (only if that rule is
+        back on), "link" (the desk did not take it); None after a move
+        that was accepted."""
+        return _refusal[0]
+
+    def busy(self):
+        """The body's own judgment for its hard rule: True while a move
+        would be refused as busy. Your own sense of "working" is yours."""
+        return _too_busy()
+
+    def busy_mg(self):
+        """What the busy rule hears: (peak now, smoothed) in mg, in its own
+        sharp band (key clicks, not leaning). For tuning and logs."""
+        return (_busy["peak"], _busy["ema"])
 
     def stop(self):
         _desk.stop()
@@ -860,11 +939,12 @@ async def thermal_pump():
 
 
 # ── Ground-truth rows: the raw senses on USB serial, for the host ──────────
-# GT,t_ms,mm,why,pir,height_mm,move,act_mg — one line per TRUTH_EVERY_MS.
+# GT,t_ms,mm,why,pir,height_mm,move,act_mg,busy_mg — one line per TRUTH_EVERY_MS.
 #   mm      Range's last reading; 0 = no echo; empty = no sensor
 #   pir     1 if the line was high at any moment since the previous row
 #   move    0 still, 1 the desk is moving by THEIR hand, 2 by ours
 #   act_mg  Act's 0.3 s peak
+#   busy_mg the busy rule's own band (BUSY_HP_SHIFT), its 0.3 s peak
 # Read by tools/ground_truth.py, which stamps each with the host clock.
 # t_ms is ticks_ms(): it wraps every 12.4 days, which the host sees as a
 # restart. Every other line this runtime prints is left as it is; the
@@ -873,7 +953,7 @@ async def thermal_pump():
 async def truth_pump():
     if not TRUTH_ROWS:
         return
-    print("GT# t_ms,mm,why,pir,height_mm,move,act_mg")
+    print("GT# t_ms,mm,why,pir,height_mm,move,act_mg,busy_mg")
     while True:
         await asyncio.sleep_ms(TRUTH_EVERY_MS)
         _mark("truth")
@@ -883,14 +963,15 @@ async def truth_pump():
         if _pir["ok"]:
             p = 1 if _pir["row"] else 0
             _pir["row"] = False
-        print("GT,{},{},{},{},{},{},{}".format(
+        print("GT,{},{},{},{},{},{},{},{}".format(
             time.ticks_ms(),
             "" if mm is None else "{:.0f}".format(mm),
             _range["why"] if _range["ok"] else "absent",
             p,
             "" if h is None else "{:.0f}".format(h),
             2 if _desk.commanded() else (1 if _desk.moving() else 0),
-            "{:.1f}".format(_act["peak"]) if _act["ok"] else ""))
+            "{:.1f}".format(_act["peak"]) if _act["ok"] else "",
+            "{:.1f}".format(_busy["peak"]) if _act["ok"] else ""))
 
 
 # ── The activity pump: drain the IMU's FIFO, keep peak / RMS / floor ───────
@@ -905,6 +986,9 @@ async def act_pump():
     buf = bytearray(bmi270.FRAME * 128)     # 128 frames = 320 ms at 400 Hz;
                                             # a late block does not lose data
     S = ACT_HP_SHIFT
+    B = BUSY_HP_SHIFT
+    fx = fy = fz = None
+    bpeaks = [0.0] * ACT_PEAK_BLOCKS
     lsb = bmi270.LSB_PER_G
     ex = ey = ez = None
     peaks = [0.0] * ACT_PEAK_BLOCKS
@@ -932,12 +1016,24 @@ async def act_pump():
         if n == 0:
             continue
         pk2 = 0
+        bk2 = 0
         ss = 0
         cnt = 0
         for off in range(0, n, bmi270.FRAME):
             ax, ay, az = struct.unpack_from("<hhh", buf, off)
             if ex is None:
                 ex, ey, ez = ax << S, ay << S, az << S
+            if fx is None:
+                fx, fy, fz = ax << B, ay << B, az << B
+            fx += ax - (fx >> B)
+            fy += ay - (fy >> B)
+            fz += az - (fz >> B)
+            bx = ax - (fx >> B)
+            by = ay - (fy >> B)
+            bz = az - (fz >> B)
+            b2 = bx * bx + by * by + bz * bz
+            if b2 > bk2:
+                bk2 = b2
             ex += ax - (ex >> S)
             cx = ax - (ex >> S)
             ey += ay - (ey >> S)
@@ -952,12 +1048,22 @@ async def act_pump():
         peak = math.sqrt(pk2) / lsb * 1000.0
         rms = math.sqrt(ss / cnt) / lsb * 1000.0
         peaks[pi] = peak
+        bpeaks[pi] = math.sqrt(bk2) / lsb * 1000.0
         pi = (pi + 1) % ACT_PEAK_BLOCKS
         floors.append(rms)
         if len(floors) > ACT_FLOOR_BLOCKS:
             floors.pop(0)
         now = time.ticks_ms()
         _act["peak"] = max(peaks)
+        # the hard rule's sense: smoothed peak with hysteresis
+        _busy["peak"] = max(bpeaks)
+        _busy["ema"] += (_busy["peak"] - _busy["ema"]) * (ACT_BLOCK_MS / 1000.0 / BUSY_TAU_S)
+        if _busy["busy"]:
+            if _busy["ema"] < BUSY_LOW_MG:
+                _busy["busy"] = False
+                _busy["quiet_since"] = time.ticks_ms()
+        elif _busy["ema"] > BUSY_MG:
+            _busy["busy"] = True
         _act["rms"] = rms
         if len(floors) >= ACT_FLOOR_BLOCKS:
             _act["floor"] = min(floors)

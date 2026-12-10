@@ -176,10 +176,11 @@ async def run():
         "args": [("mm", float, 720.0)],
         "code": """
 async def run():
-    # Drive the desk to {mm} mm, then watch. The body rule applies: with
-    # someone within a metre the runtime refuses and journals why.
+    # Drive the desk to {mm} mm, then watch. The body's rules apply: busy
+    # (typing, or less than 5 s since), or outside the height limits, and
+    # the runtime refuses and journals why.
     ok = Desk.move_to({mm})
-    send("goto {mm}: {{}}".format("accepted" if ok else "REFUSED"))
+    send("goto {mm}: {{}}".format("accepted" if ok else "REFUSED: " + str(Desk.refusal())))
     while True:
         r = Desk.result()
         if r is not None:
@@ -189,6 +190,24 @@ async def run():
         send("{{}} | {{}}".format(
             "?" if h is None else "{{:.0f}}mm".format(h),
             "moving" if Desk.moving() else "still"))
+        await asyncio.sleep_ms(500)
+""",
+    },
+    "busy": {
+        "args": [],
+        "code": """
+async def run():
+    # The body's hard rule, live: type, stop, watch it go quiet after ~5 s.
+    # A move started while this says BUSY would be refused.
+    was = None
+    while True:
+        b = Desk.busy()
+        bp, be = Desk.busy_mg()
+        send("{{:5}} | busy band {{:5.1f}} mg (smoothed {{:5.1f}}) | Act band {{:5.1f}} mg".format(
+            "BUSY" if b else "quiet", bp, be, Act.peak_mg()))
+        if b != was and was is not None:
+            send("=== {{}} ===".format("busy" if b else "quiet: a move may start"))
+        was = b
         await asyncio.sleep_ms(500)
 """,
     },
