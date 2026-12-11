@@ -909,18 +909,27 @@ _day = {"present": None, "since": None, "cand": None, "cand_t": 0,
         "left_wall": None, "yday": None, "lunch": False, "evening": False}
 
 
-def _hm(t):
-    return t[3] * 60 + t[4]
+def _hm(h_m):
+    """(hour, minute) -> minutes since midnight."""
+    return h_m[0] * 60 + h_m[1]
 
 
 async def day_pump():
     if not DAY_FRAME:
         return
-    d = _day
     while True:
         await asyncio.sleep_ms(1000)
+        try:
+            _day_step()
+        except Exception as e:          # the frame must not die silently: it
+            print("day: error:", e)     # did once (2026-12-10, no lunch)
+
+
+def _day_step():
+    d = _day
+    if True:
         if not _clock_set:
-            continue                    # no wall clock yet: no parts of a day
+            return                      # no wall clock yet: no parts of a day
         now = time.ticks_ms()
         lt = time.localtime()
         if lt[7] != d["yday"]:
@@ -931,11 +940,11 @@ async def day_pump():
         elif _range["ok"]:
             here = _someone_near()      # no camera: the beam, generously
         else:
-            continue
+            return
         if d["present"] is None:
             d["present"] = here
             d["left_wall"] = None if here else time.time()
-            continue
+            return
         if here != d["present"]:
             if d["cand"] != here:
                 d["cand"], d["cand_t"] = here, now
@@ -945,15 +954,15 @@ async def day_pump():
         else:
             d["cand"] = None
         if d["present"] or d["left_wall"] is None:
-            continue
+            return
         away = time.time() - d["left_wall"]
         if away < DAYPART_AWAY_S:
-            continue
+            return
         left = time.localtime(int(d["left_wall"]))
         what = None
-        if not d["lunch"] and _hm(LUNCH_FROM) <= _hm(left) < _hm(LUNCH_TO):
+        if not d["lunch"] and _hm(LUNCH_FROM) <= _hm(left[3:5]) < _hm(LUNCH_TO):
             what = d["lunch"] = "lunch"
-        elif not d["evening"] and (_hm(left) >= _hm(EVENING_FROM) or _hm(lt) >= _hm(EVENING_LATEST)):
+        elif not d["evening"] and (_hm(left[3:5]) >= _hm(EVENING_FROM) or _hm(lt[3:5]) >= _hm(EVENING_LATEST)):
             what = d["evening"] = "evening"
         if what:
             send("DAY: {} — they left at {:02d}:{:02d} and have been away {:.0f} min".format(
