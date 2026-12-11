@@ -243,7 +243,9 @@ LUNCH_FROM = (11, 30)       # ...that BEGAN in this window: lunch
 LUNCH_TO = (14, 0)
 EVENING_FROM = (17, 0)      # ...that began after this: the evening
 EVENING_LATEST = (20, 0)    # no evening yet by now, and they are away
-                            # DAYPART_AWAY_S: it is the evening anyway
+                            # DAYPART_AWAY_S: it is the evening anyway — also
+                            # on a day they never came (a weekend): the soul
+                            # is told so, with the weekday, every DAY: line
 
 TRUTH_ROWS = True       # print one raw sensor row per TRUTH_EVERY_MS on USB
                         # serial for the host's tools/ground_truth.py. Costs
@@ -909,6 +911,9 @@ _day = {"present": None, "since": None, "cand": None, "cand_t": 0,
         "left_wall": None, "yday": None, "lunch": False, "evening": False}
 
 
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
 def _hm(h_m):
     """(hour, minute) -> minutes since midnight."""
     return h_m[0] * 60 + h_m[1]
@@ -959,14 +964,21 @@ def _day_step():
         if away < DAYPART_AWAY_S:
             return
         left = time.localtime(int(d["left_wall"]))
+        left_today = left[7] == lt[7] and left[0] == lt[0]
         what = None
-        if not d["lunch"] and _hm(LUNCH_FROM) <= _hm(left[3:5]) < _hm(LUNCH_TO):
+        if not d["lunch"] and left_today and _hm(LUNCH_FROM) <= _hm(left[3:5]) < _hm(LUNCH_TO):
             what = d["lunch"] = "lunch"
-        elif not d["evening"] and (_hm(left[3:5]) >= _hm(EVENING_FROM) or _hm(lt[3:5]) >= _hm(EVENING_LATEST)):
+        elif not d["evening"] and ((left_today and _hm(left[3:5]) >= _hm(EVENING_FROM))
+                                   or _hm(lt[3:5]) >= _hm(EVENING_LATEST)):
             what = d["evening"] = "evening"
         if what:
-            send("DAY: {} — they left at {:02d}:{:02d} and have been away {:.0f} min".format(
-                what, left[3], left[4], away / 60))
+            day = "{} {:04d}-{:02d}-{:02d}".format(_WEEKDAYS[lt[6]], lt[0], lt[1], lt[2])
+            if left_today:
+                send("DAY: {} ({}) — they left at {:02d}:{:02d} and have been away {:.0f} min".format(
+                    what, day, left[3], left[4], away / 60))
+            else:
+                send("DAY: {} ({}) — they have not been here today (last left {} {:02d}:{:02d})".format(
+                    what, day, _WEEKDAYS[left[6]], left[3], left[4]))
 
 
 # ── The thermal rows: the whole frame once a second, for the host ─────────
