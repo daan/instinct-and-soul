@@ -230,18 +230,24 @@ PIR_POLL_MS = 20        # the unit holds its output high for over a second,
 
 # ── The day frame (the experiment's, not the soul's) ──────────────────────
 # The runtime decides when a part of the day has come and says so in the
-# journal — "DAY: lunch ..." / "DAY: evening ..." — and a creature with
-# reflect = "per_daypart" is summoned by the spine on exactly those lines.
+# journal — "DAY: Friday 11 December", ONCE a day, in the evening (a midday
+# summons was tried 2026-12-10/11 and dropped) — and
+# a creature with reflect = "per_daypart" is summoned by
+# the spine on exactly those lines. The line carries the calendar and nothing
+# the frame concluded about the person: what they did, the soul reads from
+# its own senses.
 # Fixed here so that every condition and every rewrite thinks at the same
 # moments. Its own presence sense, apart from the instinct's: warmth.
 DAY_FRAME = True
-FRAME_WARM_PX = 25          # present: at least this many pixels > 2.5 C above
-FRAME_HOLD_S = 3            # the room, for this long (and absent likewise):
-                            # 99.5% / 0.2% on 2026-12-09 (tools/thermal_eval.py)
-DAYPART_AWAY_S = 20 * 60    # a part of the day = an absence this long...
-LUNCH_FROM = (11, 30)       # ...that BEGAN in this window: lunch
-LUNCH_TO = (14, 0)
-EVENING_FROM = (17, 0)      # ...that began after this: the evening
+FRAME_PRESENT_PX = 45       # back: at least this many pixels > 2.5 C above the
+FRAME_ARRIVE_S = 5          # room for this long (a person reads ~100 at once)
+FRAME_ABSENT_PX = 30        # gone: at most this many, for this long. Between the
+FRAME_LEAVE_S = 30          # two nothing changes. Was 25 both ways with a 3 s
+                            # hold: on 2026-12-11 the empty desk hovered 21-27
+                            # for 20 min after they left (something warm
+                            # cooling) and lunch was never announced
+DAYPART_AWAY_S = 20 * 60    # the evening = an absence this long...
+EVENING_FROM = (17, 0)      # ...that began after this
 EVENING_LATEST = (20, 0)    # no evening yet by now, and they are away
                             # DAYPART_AWAY_S: it is the evening anyway — also
                             # on a day they never came (a weekend): the soul
@@ -905,13 +911,15 @@ async def pir_pump():
         await asyncio.sleep_ms(PIR_POLL_MS)
 
 
-# ── The day frame: lunch and evening, announced in the journal ────────────
+# ── The day frame: the evening, announced in the journal ──────────────────
 
 _day = {"present": None, "since": None, "cand": None, "cand_t": 0,
         "left_wall": None, "yday": None, "lunch": False, "evening": False}
 
 
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+           "September", "October", "November", "December")
 
 
 def _hm(h_m):
@@ -941,23 +949,27 @@ def _day_step():
             d["yday"] = lt[7]
             d["lunch"] = d["evening"] = False
         if _thermal["ok"] and _thermal["t_ms"]:
-            here = _thermal["warm"] >= FRAME_WARM_PX
+            w = _thermal["warm"]
+            here = True if w >= FRAME_PRESENT_PX else (False if w <= FRAME_ABSENT_PX else None)
         elif _range["ok"]:
             here = _someone_near()      # no camera: the beam, generously
         else:
             return
         if d["present"] is None:
+            if here is None:
+                return
             d["present"] = here
             d["left_wall"] = None if here else time.time()
             return
-        if here != d["present"]:
+        if here is not None and here != d["present"]:
+            hold = FRAME_ARRIVE_S if here else FRAME_LEAVE_S
             if d["cand"] != here:
                 d["cand"], d["cand_t"] = here, now
-            elif time.ticks_diff(now, d["cand_t"]) >= FRAME_HOLD_S * 1000:
+            elif time.ticks_diff(now, d["cand_t"]) >= hold * 1000:
                 d["present"], d["cand"] = here, None
-                d["left_wall"] = None if here else time.time() - FRAME_HOLD_S
-        else:
-            d["cand"] = None
+                d["left_wall"] = None if here else time.time() - hold
+        elif here is not None:
+            d["cand"] = None            # back on the current side: the crossing gave up
         if d["present"] or d["left_wall"] is None:
             return
         away = time.time() - d["left_wall"]
@@ -966,19 +978,14 @@ def _day_step():
         left = time.localtime(int(d["left_wall"]))
         left_today = left[7] == lt[7] and left[0] == lt[0]
         what = None
-        if not d["lunch"] and left_today and _hm(LUNCH_FROM) <= _hm(left[3:5]) < _hm(LUNCH_TO):
-            what = d["lunch"] = "lunch"
-        elif not d["evening"] and ((left_today and _hm(left[3:5]) >= _hm(EVENING_FROM))
+        if not d["evening"] and ((left_today and _hm(left[3:5]) >= _hm(EVENING_FROM))
                                    or _hm(lt[3:5]) >= _hm(EVENING_LATEST)):
             what = d["evening"] = "evening"
         if what:
-            day = "{} {:04d}-{:02d}-{:02d}".format(_WEEKDAYS[lt[6]], lt[0], lt[1], lt[2])
-            if left_today:
-                send("DAY: {} ({}) — they left at {:02d}:{:02d} and have been away {:.0f} min".format(
-                    what, day, left[3], left[4], away / 60))
-            else:
-                send("DAY: {} ({}) — they have not been here today (last left {} {:02d}:{:02d})".format(
-                    what, day, _WEEKDAYS[left[6]], left[3], left[4]))
+            # The CALENDAR only — never what the frame concluded about them
+            # (when they left, whether they came): that is the soul's to read
+            # from its own senses. The person's rule, 2026-12-11.
+            send("DAY: {} {} {}".format(_WEEKDAYS[lt[6]], lt[2], _MONTHS[lt[1] - 1]))
 
 
 # ── The thermal rows: the whole frame once a second, for the host ─────────

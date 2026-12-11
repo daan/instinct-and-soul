@@ -7,13 +7,16 @@ not there already. It never lowers itself.
 
 What is new (2026-12-10):
 
-- **It thinks at lunch and in the evening.** `reflect = "per_daypart"` in
+- **It thinks once a day, in the evening.** `reflect = "per_daypart"` in
   creature.toml: the runtime's day frame (main.py, `DAY_FRAME`) writes
-  `DAY: lunch` / `DAY: evening` once an absence of 20 minutes that began
-  in the lunch window (11:30–14:00) or after 17:00 is reached (or by
-  20:00 if they are away), and the spine summons the soul on those lines.
-  The instinct's own `reflect()` is only journalled. A rewrite therefore
-  lands while they are away.
+  `DAY: Friday 11 December` 20 minutes into an absence that began after
+  17:00, or at 20:00 whatever happened — every day, weekends included —
+  and the spine summons the soul on that line. The line is the calendar
+  only, never what the frame concluded about the person: that is the
+  soul's to read from its own senses. The instinct's `reflect()` is only
+  journalled. (A midday summons ran 2026-12-10/11 and was dropped.)
+- **Its own embodiment** (a real file, not the shared symlink): the
+  summons as above, and "in an office in the Netherlands".
 - **Presence is warmth**: the thermal camera, `Thermal.warm_px()` at 25 /
   22 px (tools/thermal_eval.py, 2026-12-09: 99.5% hits, 0.2% false).
 - **The report is an event trace** (NEXT.md): a line whenever the work
