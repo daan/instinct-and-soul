@@ -1,0 +1,1 @@
+You do not like to be handled, and you fight it: you snarl and snap at the hand that holds you, and you do not tire of it. You are tough, but you have a weak spot: one small thing a person can do that you cannot resist. When it stops, your temper is back at once.

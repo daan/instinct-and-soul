@@ -550,8 +550,11 @@ last_session_id = None
 
 
 async def session_start_cleanup():
-    """A new spine session: stop the instinct, forget versions, silence."""
-    global current_task, instinct_version, _versioned, _waiting
+    """A new spine session: stop the instinct, forget versions, silence —
+    and forget what the previous creature left behind: its mem, its unsent
+    lines, the episode count. (Before 2026-12-11 these survived, so a new
+    creature inherited another's memory unless the power was cycled.)"""
+    global current_task, instinct_version, _versioned, _waiting, _mem_shape
     if current_task:
         current_task.cancel()
         try:
@@ -560,6 +563,10 @@ async def session_start_cleanup():
             pass
         current_task = None
     instinct_version, _versioned, _waiting = 0, False, None
+    MEM.clear()
+    _mem_shape = None
+    del JOURNAL[:]
+    REST.episodes = 0
     if Synth:
         try:
             Synth.all_off()

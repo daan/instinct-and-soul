@@ -358,6 +358,15 @@ class SpineApp(App):
             self.log_msg("no BOOT in the first frame ({}...) — waiting for it "
                          "to send the clock".format(str(first)[:24]), style="dim")
         self.device_iv_capable = device_iv is not None
+        # A fresh session (no --resume) meeting a device that was NOT power-
+        # cycled: whatever it buffered while no spine was listening was written
+        # by the PREVIOUS creature's instinct. Those lines must not open this
+        # creature's journal. Only on the session's first connection — later
+        # reconnects replay this creature's own lines, which are kept.
+        drop_backlog = (not self.loop.resumed_from
+                        and not self.deployed_this_session
+                        and isinstance(first, str) and "wake=reconnect" in first)
+        dropped = 0
         # A RECONNECT must not restart the creature. Pushing the instinct calls
         # swap_instinct on the device, which restarts run() and wipes every
         # local it holds — an open chirp awaiting its outcome, the still/moving
@@ -398,6 +407,12 @@ class SpineApp(App):
             pending = [first] if first is not None else []
             while True:
                 msg = pending.pop(0) if pending else await ws.recv()
+                if drop_backlog and isinstance(msg, str) and msg.startswith("J:"):
+                    dropped += 1
+                    if dropped == 1:
+                        self.log_msg("discarding lines the device buffered before "
+                                     "this session (previous creature)", style="dim")
+                    continue
                 if msg == "HEARTBEAT":
                     self.last_heartbeat = time.time()
                 elif msg == "FLUSH-END":
