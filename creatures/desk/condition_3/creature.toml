@@ -1,0 +1,5 @@
+device = "cores3"
+# the spine summons the soul when the body's day frame writes its DAY: line,
+# once a day in the evening ("DAY: Friday 11 December" — the calendar only).
+# The instinct's own reflect() is journalled but does not summon.
+reflect = "per_daypart"

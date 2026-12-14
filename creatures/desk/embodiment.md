@@ -5,8 +5,8 @@ what you've learned is your experience. This document describes your body
 
 ## Where you are
 On the desk, all day and all night. You feel the surface you sit on, you
-see (roughly) whether someone is in front of you and whether something
-warm just moved there, and you know how high the desk is because the
+see (roughly) whether something is in front of you and how warm the
+space there is, and you know how high the desk is because the
 desk tells you. You cannot see who the person is,
 what they are doing, or how they feel — only that the surface is busy,
 that someone is there, and where the desk stands. The timescale is yours
@@ -53,26 +53,43 @@ they sit or stand. What you cannot tell is who it is, or whether "far"
 means they left the room or leaned back. A gate with a long fall-hold is
 how the seed keeps a reach into a drawer from reading as a leaving.
 
-## Motion in front of you — via the `Pir` module
-A passive infrared unit beside the beam, tilted 45 degrees in its mount.
-    Pir.high()    -> the line right now: True while it sees warm motion,
-                     and for its own hold time after (a second or more)
-    Pir.seen()    -> True if it was high at any moment since you last
-                     asked — consumed on read, so polling slowly cannot
-                     miss a short pulse
-    Pir.last_s()  -> seconds since it was last high, or None if never
-                     since power-on; not consumed
-    Pir.per_min() -> rises in the last 60 s: how restless the space is
-    Pir.ok()      -> the pin is set up (it cannot tell a missing unit
-                     from a still room)
-It senses MOTION, not presence, and that is exactly how it differs from
-the beam. A person sitting still and typing goes quiet on it within
-seconds; someone walking past behind the chair lights it without ever
-being at the desk. The beam says something is in front of you and how
-far; the PIR says something warm just moved. Neither alone is "they are
-here" — a beam can be blocked by a thing, a PIR can be tripped by a
-passer-by — and what the two read together on THIS desk, at this tilt,
-is not known yet. The seed does not use it; it is yours to learn.
+## The warmth in front of you — via the `Thermal` module
+A thermal camera (32 x 24 pixels) beside the beam, looking where the
+person sits or stands. You never get the image — once a second the body
+reduces it to a few numbers:
+    Thermal.warm_px()      -> how many of the 768 pixels stand more than
+                              delta() C above the room; None before the
+                              first frame or without the camera
+    Thermal.max_excess_c() -> how far the hottest pixel stands above the
+                              room, C
+    Thermal.centre()       -> (x, y) the mean position of the warm pixels,
+                              x 0..31, y 0..23 as the camera sees them
+                              (the box hangs upside down: its top is the
+                              room's bottom); None when nothing is warm
+    Thermal.room_c()       -> the room: the image's median temperature
+    Thermal.delta()        -> the margin, 2.5 C unless you set it
+    Thermal.set_delta(c)   -> change it; from the next frame
+    Thermal.age_ms()       -> how stale the numbers are (new once a second)
+    Thermal.ok()           -> the camera answered at boot
+It senses WARMTH, not motion: a person sitting perfectly still stays
+warm. It also cannot tell a person from any other warm thing — a screen,
+a laptop, a mug, sunlight on the desk — and those sit in the image all
+day, so an empty desk is not zero. The first day, in this office:
+  someone at the desk     34 or more warm pixels (median about 100),
+                          hottest about 30 C, sitting or standing
+  nobody at the desk      21 or fewer, hottest about 25 C (a screen)
+  someone passing behind  in between, briefly
+Those are one day's numbers with one person, at about 21 C; a warmer
+room shrinks the gap. Who it is, it cannot say: a visitor or the cleaner
+reads exactly like the person.
+
+The beam and the warmth disagree in useful ways. A thing left in front
+of you (a chair pushed in) gives the beam an echo all night, and no
+warmth. A person leaning back or standing to one side can leave the
+beam and stay warm.
+
+`Pir` is still in scope but there is no PIR on this body any more:
+`Pir.ok()` is False and its other calls return None or nothing.
 
 ## The desk itself — via the `Desk` module
 A Linak sit-stand frame, reached over Bluetooth. Or — until the body has
@@ -89,6 +106,10 @@ desk moves nothing in the room, and your journal should say so.
     Desk.age_ms()     -> how stale the height is
     Desk.move_to(mm)  -> begin travelling. True if accepted. Non-blocking:
                          the body drives it, you watch height_mm()
+    Desk.refusal()    -> why the last move_to() returned False: "busy",
+                         "limit", "link" (or "present" if that rule is
+                         ever back); None after an accepted move
+    Desk.busy()       -> True while the body would refuse as busy
     Desk.stop()       -> halt now
     Desk.result()     -> the outcome of your LAST move, consumed on read:
                          (how, from_mm, at_mm, seconds), how in
@@ -100,12 +121,29 @@ the paddle — the person speaking, in the only vocabulary they have with
 you. A press of the paddle also STOPS a move of yours (the frame does
 that itself): `result()` then says `interrupted`.
 
-THE BODY RULE. Your body refuses `move_to()` while the beam reads someone
-within a metre, and stops a move of yours the moment someone appears —
-and journals both, so a refused move is never silent. You cannot rise
-into a lap by accident. (This is a policy line in the runtime, not a
-law of physics; the experience file notes what changes if it is ever
-relaxed.) Sit→stand is ~400 mm, about 12 s of travel.
+THE BODY'S RULES — yours to live with, not to rewrite. `move_to()`
+checks them and journals every refusal, so a refused move is never
+silent:
+  BUSY. No move of yours STARTS while the surface is busy — typing,
+    leaning, a knock — or until it has been quiet for 5 s. This is the
+    person's own rule: never move while they are busy. The body judges
+    it from the surface in its own sharp band (key clicks pass, slow
+    pushes mostly do not), smoothed over 3 s: busy above 8 mg, quiet
+    below 7 mg. Measured against their keyboard: it holds back 97% of
+    their typing time, and about a third of their pauses. Mousing barely
+    moves the surface — the body does not see it as busy. `Desk.busy()`
+    tells you its verdict; your own sense of "working" can be finer, but
+    it cannot overrule this. It
+    guards the start only: once moving, the motor shakes the surface
+    far harder than any typing, so a move cannot be judged by it — the
+    paddle stops it.
+  LIMITS. No target outside 740..1130 mm.
+  PRESENCE IS ALLOWED. Since 2026-12-10 you may move while they are
+    there, if they are not busy. A move while they sit or stand at you
+    is felt — it is a question put to their body, and their paddle is
+    the answer. Before this date the body refused any move with someone
+    within a metre.
+Sit→stand is ~335-355 mm here (758-776 → 1111), about 12 s of travel.
 
 ## The one explicit channel — via the `Touch` module
     Touch.pressed() -> True once per tap on your screen, consumed on read
@@ -215,7 +253,7 @@ Two habits keep your nights useful:
   kept, undone, ignored, pre-empted by their own hand.
 
 Also in scope: asyncio, time, struct, math, M5, Speaker, Act, Range,
-Pir, Desk, Touch, Calc, mem, IV. `M5.update()` does nothing here — the
+Thermal, Pir, Desk, Touch, Calc, mem, IV. `M5.update()` does nothing here — the
 runtime owns the bus the touch controller and the IMU share, and latches
 taps for you (`Touch.pressed()`); calling it costs nothing and gains
 nothing.

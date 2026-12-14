@@ -75,8 +75,15 @@ Where the numbers come from:
                  read, and the graph does not move. /rec on|off overrides
                  until the next boundary.
 
+    hands        keyboard and mouse on THIS machine (X11): per second, the
+                 number of key presses, mouse button presses and raw motion
+                 events, in input.csv — counts only; the key codes are never
+                 read (--no-input turns it off). Ground truth for the box's
+                 busy sense.
+
 Files: creatures/desk/logs/gt/<YYYYMMDD>/ — one directory per day, appended
-to across restarts: sense.csv, labels.csv, events.csv, serial.log, clips/. Everything
+to across restarts: sense.csv, labels.csv, events.csv, input.csv,
+thermal.csv, serial.log, clips/. Everything
 is in host time, so the two CSVs join on the nearest second.
 
 While this runs it owns the USB port: stop it before `flash` or mpremote.
@@ -106,7 +113,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LOGS = os.path.abspath(os.path.join(HERE, "..", "logs"))
 
 # the runtime's row (main.py, TRUTH_ROWS): GT,t_ms,mm,why,pir,height_mm,move,act_mg
-GT_ROW = re.compile(r"^GT,(\d+),(\d*),([a-z ]*),([01]?),(\d*),([012]),([\d.]*)\s*$")
+GT_ROW = re.compile(r"^GT,(\d+),(\d*),([a-z ]*),([01]?),(\d*),([012]),([\d.]*)(?:,([\d.]*))?\s*$")
 # the bench tool's row (tools/sense_viz.py): t_ms,mm,why,pir,pir_g1,pir_g2
 BENCH_ROW = re.compile(r"^(\d+),(\d+),([a-z ]+),([01]),([01]),([01])\s*$")
 # the runtime's thermal row (main.py, THERMAL): TH,t_ms,med_raw,<768 u16 LE as hex>
@@ -114,7 +121,7 @@ TH_ROW = re.compile(r"^TH,(\d+),(\d+),([0-9a-f]{3072})\s*$")
 TH_COLUMNS = ["host_t", "iso", "t_ms", "med_c", "max_c", "max_x", "max_y",
               "warm15", "warm25", "warm40", "frame_hex"]
 TH_DELTAS = (1.5, 2.5, 4.0)            # warmNN = pixels more than N.N C above the median
-SENSE_COLUMNS = ["host_t", "iso", "t_ms", "mm", "why", "pir", "height_mm", "move", "act_mg"]
+SENSE_COLUMNS = ["host_t", "iso", "t_ms", "mm", "why", "pir", "height_mm", "move", "act_mg", "busy_mg"]
 LABEL_COLUMNS = ["host_t", "iso", "n_person", "conf", "x0", "y0", "x1", "y1", "box_w", "box_h", "at_desk",
                  "n_near", "n_far", "state"]
 EVENT_COLUMNS = ["host_t", "iso", "trigger", "detail", "verdict", "clip", "cam_state", "range_mm", "pir", "height_mm"]
@@ -579,7 +586,8 @@ class SerialLogger(threading.Thread):
                             continue
                         m = GT_ROW.match(line)
                         if m:
-                            t_ms, mm, why, pir, height, move, act = m.groups()
+                            t_ms, mm, why, pir, height, move, act, busy = m.groups()
+                            busy = busy or ""
                         else:
                             m = BENCH_ROW.match(line)
                             if not m:
@@ -589,7 +597,7 @@ class SerialLogger(threading.Thread):
                                         self.s.say("box: " + line)
                                 continue
                             t_ms, mm, why, pir = m.groups()[:4]
-                            height, move, act = "", "", ""
+                            height, move, act, busy = "", "", "", ""
                         t_ms = int(t_ms)
                         if last_t_ms is not None:
                             jump = t_ms - last_t_ms
@@ -600,7 +608,7 @@ class SerialLogger(threading.Thread):
                                 self.s.say("box: REBOOTED")
                                 if self.s.recording:
                                     df.csv("sense.csv", SENSE_COLUMNS, t).writerow(
-                                        ["%.3f" % t, iso(t), t_ms, "", "reboot", "", "", "", ""])
+                                        ["%.3f" % t, iso(t), t_ms, "", "reboot", "", "", "", "", ""])
                             elif jump < 0 or jump > 600000:
                                 # a glued or truncated line (seen at open): not a row
                                 note(t, "# dropped glitch row t_ms %d after %d: %s" % (t_ms, last_t_ms, line))
@@ -651,7 +659,7 @@ class SerialLogger(threading.Thread):
                             pir_last_hi = t
                         if self.s.recording:
                             df.csv("sense.csv", SENSE_COLUMNS, t).writerow(
-                                ["%.3f" % t, iso(t), t_ms, mm, why, pir, height, move, act])
+                                ["%.3f" % t, iso(t), t_ms, mm, why, pir, height, move, act, busy])
                             self.s.timeline.add_sense(t, mm, pir, height)
                             self.rows += 1
                             if self.rows % 25 == 0:
@@ -987,6 +995,73 @@ class Camera(threading.Thread):
 
 
 
+# ---- the hands: keyboard and mouse activity on this machine -----------------------
+
+INPUT_COLUMNS = ["host_t", "iso", "keys", "buttons", "motion"]
+XI_EVENT = re.compile(r"^EVENT type (13|15|17) \(")   # RawKeyPress, RawButtonPress, RawMotion
+
+
+class InputLogger(threading.Thread):
+    """How busy the hands are, as ground truth for the box's busy sense:
+    per second, how many key presses, mouse button presses (clicks and
+    wheel steps) and raw motion events this machine's X server saw.
+
+    PRIVACY: it reads only the EVENT TYPE line of `xinput test-xi2 --root`
+    and never parses the detail (the key code), so nothing typed can be
+    reconstructed from input.csv — only that a key went down, and when.
+    Needs an X11 session (DISPLAY); the keyboard and mouse must be the ones
+    at the desk."""
+
+    def __init__(self, session):
+        super().__init__(daemon=True)
+        self.s = session
+        self.rows = 0
+        self.err = None
+        self.stop = threading.Event()
+        self._proc = None
+
+    def run(self):
+        import subprocess
+        df = DayFiles(self.s.base)
+        env = dict(os.environ)
+        env.setdefault("DISPLAY", ":0")
+        counts = [0, 0, 0]
+        sec = int(time.time())
+        while not self.stop.is_set():
+            try:
+                self._proc = subprocess.Popen(["stdbuf", "-oL", "xinput", "test-xi2", "--root"],
+                                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                              env=env, text=True)
+                self.err = None
+                for line in self._proc.stdout:
+                    if self.stop.is_set():
+                        break
+                    now = time.time()
+                    if int(now) != sec:
+                        if self.s.recording and any(counts):
+                            df.csv("input.csv", INPUT_COLUMNS, sec).writerow(
+                                ["%d" % sec, iso(sec)] + counts)
+                            self.rows += 1
+                            if self.rows % 30 == 0:
+                                df.flush()
+                        counts = [0, 0, 0]
+                        sec = int(now)
+                    m = XI_EVENT.match(line)
+                    if m:
+                        counts[{"13": 0, "15": 1, "17": 2}[m.group(1)]] += 1
+                    # every other line (device, detail = the key code, ...) is dropped unread
+                self.err = "xinput exited"
+            except Exception as e:
+                self.err = str(e)
+            self.stop.wait(5)
+        df.close()
+
+    def close(self):
+        self.stop.set()
+        if self._proc:
+            self._proc.terminate()
+
+
 # ---- the session: both threads, the clock, the office hours ------------------------
 
 class Session:
@@ -1003,6 +1078,7 @@ class Session:
         self._hours_now = None
         self.ser = SerialLogger(self)
         self.cam = None if args.no_cam else Camera(self)
+        self.inp = None if args.no_input else InputLogger(self)
         self._clock = threading.Thread(target=self._clock_loop, daemon=True)
         self._stop = threading.Event()
 
@@ -1025,6 +1101,8 @@ class Session:
         self.ser.start()
         if self.cam:
             self.cam.start()
+        if self.inp:
+            self.inp.start()
         self._clock.start()
 
     def _clock_loop(self):
@@ -1111,6 +1189,8 @@ class Session:
         parts.append("rows %d" % self.ser.rows)
         if self.ser.th_rows:
             parts.append("thermal %d" % self.ser.th_rows)
+        if self.inp:
+            parts.append("input %d" % self.inp.rows + (" [%s]" % self.inp.err if self.inp.err else ""))
         if self.cam:
             parts.append("frames %d  clips %d%s" % (self.cam.frames, self.cam.clips,
                          "  DISAGREE %d" % self.cam.disagreements if self.cam.disagreements else ""))
@@ -1125,6 +1205,10 @@ class Session:
             self.cam.stop.set()
             if self.cam.is_alive():
                 self.cam.join(timeout=5)
+        if self.inp:
+            self.inp.close()
+            if self.inp.is_alive():
+                self.inp.join(timeout=3)
         if self.ser.is_alive():
             self.ser.join(timeout=3)        # lets its files close, or the tail is lost
 
@@ -1265,6 +1349,8 @@ def main():
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--cam", default="0", help="OpenCV camera index or /dev/videoN")
     ap.add_argument("--no-cam", action="store_true", help="the box only, no webcam")
+    ap.add_argument("--no-input", action="store_true",
+                    help="do not log keyboard/mouse activity (input.csv: counts only, never keys)")
     ap.add_argument("--fps", type=float, default=1.0, help="frames labelled per second")
     ap.add_argument("--model", default=os.path.join(LOGS, "yolov8n.pt"),
                     help="weights; downloaded there on first use (logs/ is gitignored)")

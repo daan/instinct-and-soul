@@ -25,11 +25,19 @@ IV/TIME handshake, mem), not the batch one. Three senses and one actuator:
   Desk          the Linak DPG over BLE (lib/desk.py on lib/idasen.py) — or
                 a VIRTUAL desk of the same shape until DESK_KIND is "ble"
 
-THE ONE BODY RULE: MOVE_WHILE_PRESENT. A desk rising into a lap is the one
-thing this creature must never be able to do by accident, so move_to() is
-refused while Range reads someone within SAFE_MM, and a move in progress is
-stopped the moment someone appears. It is a policy constant, not a law: flip
-it for the "nudge" experiments the experience file sketches — knowingly.
+THE BODY RULES, which no instinct can rewrite (move_to() checks them, and
+says why it refused through Desk.refusal() and a LOG line):
+  NEVER WHILE BUSY (MOVE_WHILE_BUSY False): no move starts while the
+    surface is busy — typing, mousing — or within BUSY_QUIET_S after it
+    went quiet. The person's hard rule (NEXT.md, 2026-12-09). It guards
+    the START only: the desk's own motor shakes the surface far harder
+    than typing does, so a move in progress cannot be judged by it. The
+    paddle stops any move.
+  HEIGHT LIMITS: no target outside HEIGHT_MIN_MM..HEIGHT_MAX_MM.
+  MOVE_WHILE_PRESENT: lifted (True) since 2026-12-10 — the desk may move
+    while someone is there, if they are not busy. False brings back the
+    old rule: refused while Range reads someone within SAFE_MM, and a
+    move in progress stopped the moment someone appears.
 
 THEIR HAND is not a separate sensor: the desk reports its height whether we
 moved it or they did, and Desk.commanded() is the bit that tells the two
@@ -42,10 +50,13 @@ Runtime provides to instinct code:
   Act              .peak_mg() / .rms_mg() / .floor_mg() / .rate_hz()
                    / .age_ms() / .ok()
   Range            .mm() / .age_ms() / .ok()
+  Thermal          .warm_px() / .max_excess_c() / .centre() / .room_c()
+                   / .delta() / .set_delta(c) / .age_ms() / .ok()
   Pir              .high() / .seen() / .last_s() / .per_min() / .ok()
+                   (no PIR on this body since 2026-12-09: ok() is False)
   Desk             .height_mm() / .speed_mms() / .moving() / .commanded()
                    / .target_mm() / .connected() / .kind() / .age_ms()
-                   / .move_to(mm) / .stop() / .result()
+                   / .move_to(mm) / .refusal() / .busy() / .stop() / .result()
   Touch            .pressed() / .last_s()
   mem              one dict that survives a rewrite and dies with the power
   IV               this instinct's version
@@ -59,15 +70,18 @@ Runtime provides to instinct code:
 
   NOT the display either (no Widgets since 2026-09-30): the screen is the
   runtime's — its rotation, its status panel, when it is lit. The
-  instinct's senses are the surface, the beam and the PIR; its voice is
-  the height of the desk.
+  instinct's senses are the surface, the beam and the warmth in front;
+  its voice is the height of the desk.
 
-THERMAL (logging only, 2026-12-09). An M5 Thermal2 (MLX90640, 32x24) took
-the PIR's place on Grove Port A. It is NOT a sense yet: the instinct cannot
-see it (Pir stays, and reports ok() False with PIR_PIN None). The runtime
-only reads it and prints the whole frame once a second on USB as a `TH,`
-row beside the GT rows, so a day of it can be laid beside the webcam
-before anyone decides what the instinct should get.
+THERMAL. An M5 Thermal2 (MLX90640, 32x24) took the PIR's place on Grove
+Port A on 2026-12-09 (Pir stays in the API and reports ok() False with
+PIR_PIN None). The instinct gets NUMBERS about the warmth in front, never
+the image and never a verdict: how many pixels stand more than delta above
+the room, how far the hottest one does, and where the warm ones lie. What
+counts as "someone there" is the seed's (the first day's data put a person
+at 34+ pixels above 2.5 C and an empty desk at 21 or fewer: tools/
+thermal_eval.py). The runtime also prints the whole frame once a second on
+USB as a `TH,` row beside the GT rows, for the host's tools.
 
 GROUND TRUTH ROWS. With TRUTH_ROWS on, the runtime also prints one raw
 row every TRUTH_EVERY_MS on USB serial, `GT,t_ms,mm,why,pir,height_mm,
@@ -169,14 +183,37 @@ DESK_START_MM = 720     # where the virtual desk begins
 # button on its control box until the LED blinks; the bond is then kept in
 # /flash/ble_secrets.json and survives reflashing main.py.
 
-MOVE_WHILE_PRESENT = False   # THE BODY RULE. False: move_to() is refused
-                             # while Range reads someone nearer than SAFE_MM,
-                             # and a move in progress stops when someone
-                             # appears. True: the instinct decides — for
-                             # nudge experiments, with a person who knows.
+MOVE_WHILE_PRESENT = True    # LIFTED 2026-12-10 (the person's choice): the
+                             # desk may move with someone there, as long as
+                             # they are not busy (below). False: move_to()
+                             # is refused while Range reads someone nearer
+                             # than SAFE_MM, and a move in progress stops
+                             # when someone appears.
 SAFE_MM = 1000               # "someone is at the desk" for the rule above —
                              # deliberately generous; the instinct's own
                              # PRESENT judgment is its own, and tighter
+
+MOVE_WHILE_BUSY = False      # THE HARD RULE: no move STARTS while the surface
+                             # is busy (typing, mousing) or within
+                             # BUSY_QUIET_S of it. Not the soul's to change
+BUSY_HP_SHIFT = 3            # the busy sense hears the surface through its
+                             # OWN high-pass, 2**3 samples = 20 ms (~8 Hz):
+                             # key clicks are sharp and pass; a lean or a
+                             # shift of weight is slow and mostly does not.
+                             # (Act's band, 2**7 = 0.3 s, heard leaning as
+                             # busy: 2026-12-10, "very sensitive")
+BUSY_MG = 8.0                # busy: that band's peak, smoothed over
+BUSY_LOW_MG = 7.0            # BUSY_TAU_S, above this; quiet again below the
+BUSY_TAU_S = 3.0             # lower edge. MEASURED 2026-12-10 against this
+                             # machine's keyboard (tools/ground_truth.py
+                             # input.csv, one hour): 3 s smoothing + 5 s quiet
+                             # at 8/7 refuses 97% of typing time and 34% of
+                             # the pauses (10 s + 10 s: 98% and 61%). Mousing
+                             # barely moves the surface: not seen as busy
+BUSY_QUIET_S = 5.0           # ...and quiet this long before a move may start
+
+HEIGHT_MIN_MM = 740          # no target outside these. Their heights in the
+HEIGHT_MAX_MM = 1130         # new office: sit 758-776, stand 1111 (12-09/10)
 
 DISPLAY_MODE = "debug"  # "debug": link / height / range / act on the panel,
                         # refreshed once a second — a desk has a screen and
@@ -190,6 +227,31 @@ PIR_PIN = None          # was 1 (Grove Port A, the yellow wire). Since
                         # Pir.ok() is False. Back to 1 if the PIR returns
 PIR_POLL_MS = 20        # the unit holds its output high for over a second,
                         # so this cannot miss a pulse
+
+# ── The day frame (the experiment's, not the soul's) ──────────────────────
+# The runtime decides when a part of the day has come and says so in the
+# journal — "DAY: Friday 11 December", ONCE a day, in the evening (a midday
+# summons was tried 2026-12-10/11 and dropped) — and
+# a creature with reflect = "per_daypart" is summoned by
+# the spine on exactly those lines. The line carries the calendar and nothing
+# the frame concluded about the person: what they did, the soul reads from
+# its own senses.
+# Fixed here so that every condition and every rewrite thinks at the same
+# moments. Its own presence sense, apart from the instinct's: warmth.
+DAY_FRAME = True
+FRAME_PRESENT_PX = 45       # back: at least this many pixels > 2.5 C above the
+FRAME_ARRIVE_S = 5          # room for this long (a person reads ~100 at once)
+FRAME_ABSENT_PX = 30        # gone: at most this many, for this long. Between the
+FRAME_LEAVE_S = 30          # two nothing changes. Was 25 both ways with a 3 s
+                            # hold: on 2026-12-11 the empty desk hovered 21-27
+                            # for 20 min after they left (something warm
+                            # cooling) and lunch was never announced
+DAYPART_AWAY_S = 20 * 60    # the evening = an absence this long...
+EVENING_FROM = (17, 0)      # ...that began after this
+EVENING_LATEST = (20, 0)    # no evening yet by now, and they are away
+                            # DAYPART_AWAY_S: it is the evening anyway — also
+                            # on a day they never came (a weekend): the soul
+                            # is told so, with the weekday, every DAY: line
 
 TRUTH_ROWS = True       # print one raw sensor row per TRUTH_EVERY_MS on USB
                         # serial for the host's tools/ground_truth.py. Costs
@@ -217,8 +279,8 @@ ACT_PEAK_BLOCKS = 6     # Act.peak_mg() is the largest block peak over
 ACT_FLOOR_BLOCKS = 80   # Act.floor_mg(): the quietest block RMS in 4 s
 
 # ── mem: what an instinct carries across its own rewrites ───────────────────
-# ONE plain dict, module scope: it outlives every hot-swap and dies with the
-# power. Item assignment writes into it; only copying a value into a local
+# ONE plain dict, module scope: it outlives every hot-swap and a resumed
+# session, and is cleared by a NEW session and by the power. Item assignment writes into it; only copying a value into a local
 # loses it. Declare defaults with mem.setdefault(...) at the top of run().
 # On a desk that is plugged in permanently this can span weeks — which is
 # exactly why the seed keeps a DAY ledger inside it and closes the day.
@@ -321,7 +383,9 @@ Pir = _Pir()
 THERMAL_ADDR = 0x32
 _thermal = {"ok": False, "frame": None, "have": [False, False], "fresh": False,
             "med": 0, "t_ms": 0, "errors": 0, "frames": 0,
-            "gc_n": 0, "gc_sum": 0, "gc_max": 0}
+            "gc_n": 0, "gc_sum": 0, "gc_max": 0,
+            # the percept, recomputed once per full frame (thermal_percept)
+            "delta": 2.5, "warm": 0, "max_ex": 0.0, "cx": None, "cy": None}
 _th_ctrl = bytearray(2)         # preallocated: the thermal path allocates as
 _th_med = bytearray(2)          # little as it can, and collects the rest
 _th_buf = bytearray(768)        # itself (thermal_emit) — see there
@@ -371,6 +435,78 @@ def thermal_poll():
     if sub == 1 and th["have"][0]:
         th["fresh"] = True              # a full frame: both halves, newest last
         th["t_ms"] = time.ticks_ms()
+        thermal_percept()
+
+
+def thermal_percept():
+    """Reduce the full frame to the instinct's numbers. ~768 steps of
+    Python, once a second, in the same gap as the read."""
+    th = _thermal
+    fr = th["frame"]
+    med = th["med"]
+    thr = med + int(th["delta"] * 128)
+    hi = 0
+    n = sx = sy = 0
+    for i in range(768):
+        v = fr[i << 1] | (fr[(i << 1) + 1] << 8)
+        if v > hi:
+            hi = v
+        if v > thr:
+            n += 1
+            sx += i & 31
+            sy += i >> 5
+    th["warm"] = n
+    th["max_ex"] = (hi - med) / 128
+    if n:
+        th["cx"] = sx / n
+        th["cy"] = sy / n
+    else:
+        th["cx"] = th["cy"] = None
+
+
+class _Thermal:
+    """The warmth in front of the desk: the Thermal2's 32x24 image, reduced
+    once a second to a few numbers. A warm thing is not a person — a mug, a
+    laptop, a screen and sunlight are warm too; deciding is yours."""
+
+    def warm_px(self):
+        """Pixels (of 768) more than delta() C above the room. None without
+        the sensor or before the first full frame."""
+        return _thermal["warm"] if _thermal["ok"] and _thermal["t_ms"] else None
+
+    def max_excess_c(self):
+        """How far the hottest pixel stands above the room, in C."""
+        return _thermal["max_ex"] if _thermal["ok"] and _thermal["t_ms"] else None
+
+    def centre(self):
+        """(x, y) mean position of the warm pixels, x 0..31, y 0..23 as the
+        unit sees them (the box hangs upside down in its fixture: the unit's
+        top is the room's bottom). None when no pixel is warm."""
+        if _thermal["cx"] is None:
+            return None
+        return (_thermal["cx"], _thermal["cy"])
+
+    def room_c(self):
+        """The room: the frame's median temperature, C."""
+        return _thermal["med"] / 128 - 64 if _thermal["ok"] and _thermal["t_ms"] else None
+
+    def delta(self):
+        return _thermal["delta"]
+
+    def set_delta(self, c):
+        """The margin above the room that makes a pixel warm (default 2.5 C).
+        Takes effect from the next frame."""
+        _thermal["delta"] = float(c)
+
+    def age_ms(self):
+        """How stale the numbers are; a new frame comes once a second."""
+        return time.ticks_diff(time.ticks_ms(), _thermal["t_ms"]) if _thermal["t_ms"] else None
+
+    def ok(self):
+        return _thermal["ok"]
+
+
+Thermal = _Thermal()
 
 # ── The internal bus: the BMI270 taken over, the touch controller read raw ──
 # scl=11 / sda=12 is the CoreS3's internal I2C: IMU at 0x69, the FT6336
@@ -387,6 +523,9 @@ def thermal_poll():
 i2c_int = None
 _act = {"ok": False, "peak": 0.0, "rms": 0.0, "floor": None, "rate": 0,
         "t_ms": 0, "errors": 0}
+# the body's own busy sense, for the hard rule — kept apart from whatever the
+# instinct calls "working", which is the soul's to tune
+_busy = {"ema": 0.0, "busy": False, "quiet_since": None, "peak": 0.0}
 try:
     i2c_int = I2C(0, scl=Pin(11), sda=Pin(12), freq=400000)
     print("act: BMI270 taken over:", bmi270.setup(i2c_int, ACT_ODR_HZ),
@@ -495,6 +634,20 @@ def _someone_near():
     return _range["ok"] and mm is not None and 0 < mm < SAFE_MM
 
 
+def _too_busy():
+    """The hard rule's test: busy now, or not yet quiet for BUSY_QUIET_S.
+    Without the IMU there is no way to know: refuse."""
+    if not _act["ok"]:
+        return True
+    if _busy["busy"]:
+        return True
+    q = _busy["quiet_since"]
+    return q is not None and time.ticks_diff(time.ticks_ms(), q) < BUSY_QUIET_S * 1000
+
+
+_refusal = [None]
+
+
 class _Desk:
     """The instinct's handle on the desk: everything idasen offers to read,
     plus move_to()/stop() filtered through the body rule."""
@@ -525,14 +678,45 @@ class _Desk:
 
     def move_to(self, mm):
         """Begin travelling to mm. Returns True if the move was accepted,
-        False if the desk is not connected — or, with MOVE_WHILE_PRESENT
-        False, if someone is at the desk right now (the refusal is also
-        journalled, so a refused move is never silent)."""
-        if not MOVE_WHILE_PRESENT and _someone_near():
+        False if the body refused it — say why with refusal() — or the desk
+        is not connected. Every refusal by a body rule is also journalled,
+        so a refused move is never silent."""
+        why = None
+        if not (HEIGHT_MIN_MM <= mm <= HEIGHT_MAX_MM):
+            why = "limit"
+            send("LOG: refused to move the desk to {:.0f} mm — outside {}..{} mm".format(
+                mm, HEIGHT_MIN_MM, HEIGHT_MAX_MM))
+        elif not MOVE_WHILE_BUSY and _too_busy():
+            why = "busy"
+            send("LOG: refused to move the desk — the surface is busy "
+                 "({:.1f} mg smoothed; a move waits for {:.0f} s of quiet)".format(
+                     _busy["ema"], BUSY_QUIET_S))
+        elif not MOVE_WHILE_PRESENT and _someone_near():
+            why = "present"
             send("LOG: refused to move the desk — someone is {:.0f} mm away".format(
                 _range["mm"]))
-            return False
-        return _desk.move_to(mm)
+        if why is None and not _desk.move_to(mm):
+            why = "link"
+        _refusal[0] = why
+        return why is None
+
+    def refusal(self):
+        """Why the last move_to() returned False: "busy" (the hard rule:
+        they are typing or were within BUSY_QUIET_S), "limit" (target
+        outside the body's height range), "present" (only if that rule is
+        back on), "link" (the desk did not take it); None after a move
+        that was accepted."""
+        return _refusal[0]
+
+    def busy(self):
+        """The body's own judgment for its hard rule: True while a move
+        would be refused as busy. Your own sense of "working" is yours."""
+        return _too_busy()
+
+    def busy_mg(self):
+        """What the busy rule hears: (peak now, smoothed) in mg, in its own
+        sharp band (key clicks, not leaning). For tuning and logs."""
+        return (_busy["peak"], _busy["ema"])
 
     def stop(self):
         _desk.stop()
@@ -727,6 +911,83 @@ async def pir_pump():
         await asyncio.sleep_ms(PIR_POLL_MS)
 
 
+# ── The day frame: the evening, announced in the journal ──────────────────
+
+_day = {"present": None, "since": None, "cand": None, "cand_t": 0,
+        "left_wall": None, "yday": None, "lunch": False, "evening": False}
+
+
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+           "September", "October", "November", "December")
+
+
+def _hm(h_m):
+    """(hour, minute) -> minutes since midnight."""
+    return h_m[0] * 60 + h_m[1]
+
+
+async def day_pump():
+    if not DAY_FRAME:
+        return
+    while True:
+        await asyncio.sleep_ms(1000)
+        try:
+            _day_step()
+        except Exception as e:          # the frame must not die silently: it
+            print("day: error:", e)     # did once (2026-12-10, no lunch)
+
+
+def _day_step():
+    d = _day
+    if True:
+        if not _clock_set:
+            return                      # no wall clock yet: no parts of a day
+        now = time.ticks_ms()
+        lt = time.localtime()
+        if lt[7] != d["yday"]:
+            d["yday"] = lt[7]
+            d["lunch"] = d["evening"] = False
+        if _thermal["ok"] and _thermal["t_ms"]:
+            w = _thermal["warm"]
+            here = True if w >= FRAME_PRESENT_PX else (False if w <= FRAME_ABSENT_PX else None)
+        elif _range["ok"]:
+            here = _someone_near()      # no camera: the beam, generously
+        else:
+            return
+        if d["present"] is None:
+            if here is None:
+                return
+            d["present"] = here
+            d["left_wall"] = None if here else time.time()
+            return
+        if here is not None and here != d["present"]:
+            hold = FRAME_ARRIVE_S if here else FRAME_LEAVE_S
+            if d["cand"] != here:
+                d["cand"], d["cand_t"] = here, now
+            elif time.ticks_diff(now, d["cand_t"]) >= hold * 1000:
+                d["present"], d["cand"] = here, None
+                d["left_wall"] = None if here else time.time() - hold
+        elif here is not None:
+            d["cand"] = None            # back on the current side: the crossing gave up
+        if d["present"] or d["left_wall"] is None:
+            return
+        away = time.time() - d["left_wall"]
+        if away < DAYPART_AWAY_S:
+            return
+        left = time.localtime(int(d["left_wall"]))
+        left_today = left[7] == lt[7] and left[0] == lt[0]
+        what = None
+        if not d["evening"] and ((left_today and _hm(left[3:5]) >= _hm(EVENING_FROM))
+                                   or _hm(lt[3:5]) >= _hm(EVENING_LATEST)):
+            what = d["evening"] = "evening"
+        if what:
+            # The CALENDAR only — never what the frame concluded about them
+            # (when they left, whether they came): that is the soul's to read
+            # from its own senses. The person's rule, 2026-12-11.
+            send("DAY: {} {} {}".format(_WEEKDAYS[lt[6]], lt[2], _MONTHS[lt[1] - 1]))
+
+
 # ── The thermal rows: the whole frame once a second, for the host ─────────
 # Printed from the range pump's idle gap like the read: printed from a task
 # of its own, the line landed between ping and echo often enough to lose
@@ -759,8 +1020,10 @@ def thermal_emit():
     if t > th["gc_max"]:
         th["gc_max"] = t
     if th["gc_n"] >= 60:
-        print("thermal: {} frames, {} read errors; gc.collect {:.1f} ms avg, {:.1f} max".format(
-            th["frames"], th["errors"], th["gc_sum"] / th["gc_n"] / 1000, th["gc_max"] / 1000))
+        print("thermal: {} frames, {} read errors; gc.collect {:.1f} ms avg, {:.1f} max; "
+              "now warm {} px (>{} C) max +{:.1f} C room {:.1f} C".format(
+                  th["frames"], th["errors"], th["gc_sum"] / th["gc_n"] / 1000, th["gc_max"] / 1000,
+                  th["warm"], th["delta"], th["max_ex"], th["med"] / 128 - 64))
         th["gc_n"] = th["gc_sum"] = th["gc_max"] = 0
 
 
@@ -778,11 +1041,12 @@ async def thermal_pump():
 
 
 # ── Ground-truth rows: the raw senses on USB serial, for the host ──────────
-# GT,t_ms,mm,why,pir,height_mm,move,act_mg — one line per TRUTH_EVERY_MS.
+# GT,t_ms,mm,why,pir,height_mm,move,act_mg,busy_mg — one line per TRUTH_EVERY_MS.
 #   mm      Range's last reading; 0 = no echo; empty = no sensor
 #   pir     1 if the line was high at any moment since the previous row
 #   move    0 still, 1 the desk is moving by THEIR hand, 2 by ours
 #   act_mg  Act's 0.3 s peak
+#   busy_mg the busy rule's own band (BUSY_HP_SHIFT), its 0.3 s peak
 # Read by tools/ground_truth.py, which stamps each with the host clock.
 # t_ms is ticks_ms(): it wraps every 12.4 days, which the host sees as a
 # restart. Every other line this runtime prints is left as it is; the
@@ -791,7 +1055,7 @@ async def thermal_pump():
 async def truth_pump():
     if not TRUTH_ROWS:
         return
-    print("GT# t_ms,mm,why,pir,height_mm,move,act_mg")
+    print("GT# t_ms,mm,why,pir,height_mm,move,act_mg,busy_mg")
     while True:
         await asyncio.sleep_ms(TRUTH_EVERY_MS)
         _mark("truth")
@@ -801,14 +1065,15 @@ async def truth_pump():
         if _pir["ok"]:
             p = 1 if _pir["row"] else 0
             _pir["row"] = False
-        print("GT,{},{},{},{},{},{},{}".format(
+        print("GT,{},{},{},{},{},{},{},{}".format(
             time.ticks_ms(),
             "" if mm is None else "{:.0f}".format(mm),
             _range["why"] if _range["ok"] else "absent",
             p,
             "" if h is None else "{:.0f}".format(h),
             2 if _desk.commanded() else (1 if _desk.moving() else 0),
-            "{:.1f}".format(_act["peak"]) if _act["ok"] else ""))
+            "{:.1f}".format(_act["peak"]) if _act["ok"] else "",
+            "{:.1f}".format(_busy["peak"]) if _act["ok"] else ""))
 
 
 # ── The activity pump: drain the IMU's FIFO, keep peak / RMS / floor ───────
@@ -823,6 +1088,9 @@ async def act_pump():
     buf = bytearray(bmi270.FRAME * 128)     # 128 frames = 320 ms at 400 Hz;
                                             # a late block does not lose data
     S = ACT_HP_SHIFT
+    B = BUSY_HP_SHIFT
+    fx = fy = fz = None
+    bpeaks = [0.0] * ACT_PEAK_BLOCKS
     lsb = bmi270.LSB_PER_G
     ex = ey = ez = None
     peaks = [0.0] * ACT_PEAK_BLOCKS
@@ -850,12 +1118,24 @@ async def act_pump():
         if n == 0:
             continue
         pk2 = 0
+        bk2 = 0
         ss = 0
         cnt = 0
         for off in range(0, n, bmi270.FRAME):
             ax, ay, az = struct.unpack_from("<hhh", buf, off)
             if ex is None:
                 ex, ey, ez = ax << S, ay << S, az << S
+            if fx is None:
+                fx, fy, fz = ax << B, ay << B, az << B
+            fx += ax - (fx >> B)
+            fy += ay - (fy >> B)
+            fz += az - (fz >> B)
+            bx = ax - (fx >> B)
+            by = ay - (fy >> B)
+            bz = az - (fz >> B)
+            b2 = bx * bx + by * by + bz * bz
+            if b2 > bk2:
+                bk2 = b2
             ex += ax - (ex >> S)
             cx = ax - (ex >> S)
             ey += ay - (ey >> S)
@@ -870,12 +1150,22 @@ async def act_pump():
         peak = math.sqrt(pk2) / lsb * 1000.0
         rms = math.sqrt(ss / cnt) / lsb * 1000.0
         peaks[pi] = peak
+        bpeaks[pi] = math.sqrt(bk2) / lsb * 1000.0
         pi = (pi + 1) % ACT_PEAK_BLOCKS
         floors.append(rms)
         if len(floors) > ACT_FLOOR_BLOCKS:
             floors.pop(0)
         now = time.ticks_ms()
         _act["peak"] = max(peaks)
+        # the hard rule's sense: smoothed peak with hysteresis
+        _busy["peak"] = max(bpeaks)
+        _busy["ema"] += (_busy["peak"] - _busy["ema"]) * (ACT_BLOCK_MS / 1000.0 / BUSY_TAU_S)
+        if _busy["busy"]:
+            if _busy["ema"] < BUSY_LOW_MG:
+                _busy["busy"] = False
+                _busy["quiet_since"] = time.ticks_ms()
+        elif _busy["ema"] > BUSY_MG:
+            _busy["busy"] = True
         _act["rms"] = rms
         if len(floors) >= ACT_FLOOR_BLOCKS:
             _act["floor"] = min(floors)
@@ -1069,7 +1359,7 @@ JOURNAL = []            # (t_ms, line) — UNSYNCED lines only
 JOURNAL_MAX = 400
 
 _MARKERS = ("LOG:", "REFLECTION:", "CRASH:", "UPDATE:", "NO UPDATE:",
-            "FAILED REFLECTION:", "OPERATOR:", "BOOT:", "MEM:", "IV:")
+            "FAILED REFLECTION:", "OPERATOR:", "BOOT:", "MEM:", "IV:", "DAY:", "STAT:")
 
 
 def _typed(msg):
@@ -1145,6 +1435,7 @@ INSTINCT_ENV = {
     "mem": MEM,
     "Act": Act,
     "Range": Range,
+    "Thermal": Thermal,
     "Pir": Pir,
     "Desk": Desk,
     "Touch": Touch,
@@ -1208,7 +1499,7 @@ async def swap_instinct(code):
 last_session_id = None
 
 async def session_start_cleanup():
-    global current_task
+    global current_task, _mem_shape
     if current_task:
         current_task.cancel()
         try:
@@ -1222,7 +1513,13 @@ async def session_start_cleanup():
         Speaker.stop()
     except Exception:
         pass
-    print("session: cleaned up")
+    # A NEW session starts with an empty mem. mem outlives rewrites within a
+    # session (and a resumed one: the spine then sends the old session id),
+    # but a fresh start — a new condition on this body — must not inherit
+    # the last one's state (2026-12-14: condition_4 woke with condition_3's).
+    MEM.clear()
+    _mem_shape = None
+    print("session: cleaned up, mem cleared")
 
 
 DISPLAY_OFF_AFTER_S = 30
@@ -1254,7 +1551,7 @@ def _draw_stats():
             "no echo" if mm == 0 else
             "?" if mm is None else "{:.0f}mm".format(mm),
             ("pir " + ("HIGH" if _pir["high"] else "low")) if _pir["ok"] else
-            ("th {:.1f}C x{}".format(_thermal["med"] / 128 - 64, _thermal["frames"])
+            ("warm {}px".format(_thermal["warm"])
              if _thermal["ok"] else "pir -")),
         "{}".format("{:02d}:{:02d}".format(*time.localtime()[3:5]) if _clock_set
                     else "up {}s".format(time.ticks_ms() // 1000)),
@@ -1445,6 +1742,7 @@ async def main():
     asyncio.create_task(act_pump())
     asyncio.create_task(_desk.task())
     asyncio.create_task(truth_pump())
+    asyncio.create_task(day_pump())
     while True:
         try:
             await ws_listener()
