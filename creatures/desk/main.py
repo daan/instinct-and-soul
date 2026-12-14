@@ -279,8 +279,8 @@ ACT_PEAK_BLOCKS = 6     # Act.peak_mg() is the largest block peak over
 ACT_FLOOR_BLOCKS = 80   # Act.floor_mg(): the quietest block RMS in 4 s
 
 # ── mem: what an instinct carries across its own rewrites ───────────────────
-# ONE plain dict, module scope: it outlives every hot-swap and dies with the
-# power. Item assignment writes into it; only copying a value into a local
+# ONE plain dict, module scope: it outlives every hot-swap and a resumed
+# session, and is cleared by a NEW session and by the power. Item assignment writes into it; only copying a value into a local
 # loses it. Declare defaults with mem.setdefault(...) at the top of run().
 # On a desk that is plugged in permanently this can span weeks — which is
 # exactly why the seed keeps a DAY ledger inside it and closes the day.
@@ -1499,7 +1499,7 @@ async def swap_instinct(code):
 last_session_id = None
 
 async def session_start_cleanup():
-    global current_task
+    global current_task, _mem_shape
     if current_task:
         current_task.cancel()
         try:
@@ -1513,7 +1513,13 @@ async def session_start_cleanup():
         Speaker.stop()
     except Exception:
         pass
-    print("session: cleaned up")
+    # A NEW session starts with an empty mem. mem outlives rewrites within a
+    # session (and a resumed one: the spine then sends the old session id),
+    # but a fresh start — a new condition on this body — must not inherit
+    # the last one's state (2026-12-14: condition_4 woke with condition_3's).
+    MEM.clear()
+    _mem_shape = None
+    print("session: cleaned up, mem cleared")
 
 
 DISPLAY_OFF_AFTER_S = 30
