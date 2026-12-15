@@ -10,6 +10,7 @@ Usage:
   spine creatures/touchy-pebble --resume   # continue last session
 """
 import argparse
+import json
 import asyncio
 import os
 import re
@@ -299,6 +300,25 @@ class SpineApp(App):
 
     # ── Websocket handlers ────────────────────────────────────────────
 
+    def _lineage_root(self):
+        """The first session of this resume chain (or this session if fresh),
+        followed back through each session.json's resumed_from."""
+        sid = self.loop.resumed_from
+        if not sid:
+            return self.loop.session_id
+        seen = set()
+        while sid and sid not in seen:
+            seen.add(sid)
+            try:
+                with open(os.path.join(self.creature.logs_dir, sid, "session.json")) as f:
+                    prev = json.load(f).get("resumed_from")
+            except (OSError, ValueError):
+                break
+            if not prev:
+                break
+            sid = prev
+        return sid
+
     async def ws_handler(self, ws):
         self.last_heartbeat = time.time()
         addr = ws.remote_address
@@ -317,8 +337,11 @@ class SpineApp(App):
 
         # Send session id first so the device can detect a fresh-spine restart
         # vs a same-session reconnect / reflection update. On --resume we send
-        # the resumed-from id so the device treats it as a continuation.
-        session_id = self.loop.resumed_from or self.loop.session_id
+        # the id of the FIRST session of the resume chain, so a lineage keeps
+        # one id however often it is resumed (sending the immediate
+        # predecessor made every second resume look like a new session to
+        # the device — which clears the creature's mem).
+        session_id = self._lineage_root()
         await ws.send("SESSION:" + session_id)
 
         # Wait briefly for the device to introduce itself (new runtimes send
@@ -371,9 +394,14 @@ class SpineApp(App):
         # by the PREVIOUS creature's instinct. Those lines must not open this
         # creature's journal. Only on the session's first connection — later
         # reconnects replay this creature's own lines, which are kept.
-        drop_backlog = (not self.loop.resumed_from
-                        and not self.deployed_this_session
-                        and isinstance(first, str) and "wake=reconnect" in first)
+        # Decided on the first BOOT seen: usually the first frame, but a
+        # HEARTBEAT can beat it — then the BOOT branch below decides. None =
+        # not decided yet (nothing dropped meanwhile).
+        fresh_first = not self.loop.resumed_from and not self.deployed_this_session
+        drop_backlog = False
+        if fresh_first:
+            drop_backlog = (("wake=reconnect" in first) if isinstance(first, str)
+                            and first.startswith("BOOT:") else None)
         dropped = 0
         # A RECONNECT must not restart the creature. Pushing the instinct calls
         # swap_instinct on the device, which restarts run() and wipes every
@@ -448,6 +476,8 @@ class SpineApp(App):
                 elif msg.startswith("MEM:"):
                     self.loop.add_memory_snapshot(msg[4:])
                 elif msg.startswith("BOOT:"):
+                    if drop_backlog is None:
+                        drop_backlog = "wake=reconnect" in msg
                     # A BOOT can arrive here rather than as the first frame
                     # (a HEARTBEAT can beat it), and it arrives again on every
                     # device reboot mid-session. Either way the RTC is now
